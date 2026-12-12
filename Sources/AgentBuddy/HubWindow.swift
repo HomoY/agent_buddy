@@ -8,6 +8,7 @@ enum HubPage: String, CaseIterable, Identifiable {
     case projects
     case tokens
     case windows
+    case backup
     case settings
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .projects: return "Projects"
         case .tokens: return "Token Usage"
         case .windows: return "Agent Windows"
+        case .backup: return "Backup"
         case .settings: return "Settings"
         }
     }
@@ -28,6 +30,7 @@ enum HubPage: String, CaseIterable, Identifiable {
         case .projects: return "square.grid.2x2"
         case .tokens: return "chart.bar.xaxis"
         case .windows: return "clock.arrow.circlepath"
+        case .backup: return "externaldrive"
         case .settings: return "gearshape"
         }
     }
@@ -60,6 +63,8 @@ final class HubController {
     private let model: AppModel
     let newSessions: NewSessionController
     let projects: ProjectsController
+    /// Back up and migrate: what the agents keep, counted.
+    let backup = BackupModel()
     private var closing: NSObjectProtocol?
 
     init(model: AppModel, newSessions: NewSessionController, projects: ProjectsController) {
@@ -78,7 +83,7 @@ final class HubController {
         }
         read(state.page)
         if window == nil {
-            let view = HubView(state: state, newSessions: newSessions, projects: projects, read: { [weak self] page in self?.read(page) })
+            let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { [weak self] page in self?.read(page) })
                 .environmentObject(model)
                 .environmentObject(model.settings)
                 .displayStyled()
@@ -132,6 +137,8 @@ final class HubController {
         case .tokens:
             model.refreshTokens()
             model.jobUsage.refresh(archive: model.archive)
+        case .backup:
+            backup.scan()
         case .windows, .settings:
             break
         }
@@ -147,13 +154,17 @@ struct HubView: View {
     @EnvironmentObject private var settings: AppSettings
     /// Watched for the sidebar's count.
     @ObservedObject private var projectList: ProjectsModel
+    @ObservedObject private var backup: BackupModel
 
-    init(state: HubState, newSessions: NewSessionController, projects: ProjectsController, read: @escaping (HubPage) -> Void) {
+    /// - Parameter backup: its controller's; none, one of its own (pictures).
+    init(state: HubState, newSessions: NewSessionController, projects: ProjectsController, backup: BackupModel? = nil,
+         read: @escaping (HubPage) -> Void) {
         self.state = state
         self.newSessions = newSessions
         self.projects = projects
         self.read = read
         projectList = projects.model
+        self.backup = backup ?? BackupModel()
     }
 
     var body: some View {
@@ -170,6 +181,8 @@ struct HubView: View {
                     TokenUsagePage()
                 case .windows:
                     AgentWindowsPage()
+                case .backup:
+                    BackupPage(model: backup)
                 case .settings:
                     SettingsPage(inHub: true, done: {})
                 }

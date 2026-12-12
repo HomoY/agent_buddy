@@ -1,0 +1,420 @@
+import Foundation
+
+/// What a backup holds of an agent: its chats, its memory and instructions,
+/// or its settings.
+public enum BackupKind: String, Codable, CaseIterable, Sendable {
+    case chats
+    case memory
+    case settings
+}
+
+/// One part of what an agent keeps on this Mac, as counted for a backup.
+public struct BackupItem: Codable, Equatable, Sendable, Identifiable {
+    /// "claude", "codex", "copilot" or "agentbuddy".
+    public var owner: String
+    public var kind: BackupKind
+    public var files: Int
+    public var bytes: Int64
+    public var oldest: Date?
+    public var newest: Date?
+
+    public init(owner: String, kind: BackupKind, files: Int, bytes: Int64, oldest: Date? = nil, newest: Date? = nil) {
+        self.owner = owner
+        self.kind = kind
+        self.files = files
+        self.bytes = bytes
+        self.oldest = oldest
+        self.newest = newest
+    }
+
+    public var id: String { owner + "." + kind.rawValue }
+}
+
+/// What a backup file says about itself, at its top: when it was made, from
+/// which home folder (for chats kept by folder), and what it holds.
+public struct BackupManifest: Codable, Equatable, Sendable {
+    public var format = 1
+    public var made: Date
+    public var app: String
+    public var home: String
+    public var items: [BackupItem]
+
+    public init(made: Date, app: String, home: String, items: [BackupItem]) {
+        self.made = made
+        self.app = app
+        self.home = home
+        self.items = items
+    }
+}
+
+/// Every agent's chats, memory and settings, gathered into one zip you choose
+/// where to keep, and brought back in from one: on this Mac or another. Nothing
+/// is backed up by itself. Sign-ins and keys never go in a backup.
+public enum Backup {
+    public static let manifestName = "AgentBuddyBackup.json"
+
+    /// Where each agent keeps its things.
+    public struct Roots: Sendable {
+        public var claude: URL
+        /// Claude Code's own file beside its folder: MCP servers, trusted folders, account details.
+        public var claudeJSON: URL
+        public var codex: URL
+        public var copilot: URL
+        public var home: URL
+
+        public init(claude: URL, claudeJSON: URL, codex: URL, copilot: URL, home: URL) {
+            self.claude = claude
+            self.claudeJSON = claudeJSON
+            self.codex = codex
+            self.copilot = copilot
+            self.home = home
+        }
+
+        public static func standard() -> Roots {
+            let home = Environment.home
+            let claude = Environment.claudeConfigDir
+            // With CLAUDE_CONFIG_DIR set, .claude.json lives in that folder.
+            let claudeJSON = claude.lastPathComponent == ".claude" && claude.deletingLastPathComponent().path == home.path
+                ? home.appendingPathComponent(".claude.json") : claude.appendingPathComponent(".claude.json")
+            return Roots(claude: claude, claudeJSON: claudeJSON, codex: Environment.codexHome,
+                         copilot: home.appendingPathComponent(".copilot"), home: home)
+        }
+
+        /// The folder an archive path's first part stands for.
+        func root(_ prefix: String) -> URL? {
+            switch prefix {
+            case "claude": return claude
+            case "codex": return codex
+            case "copilot": return copilot
+            default: return nil
+            }
+        }
+    }
+
+    /// A file to back up: where it is, and its path in the backup.
+    public struct File: Equatable, Sendable {
+        public var archivePath: String
+        public var url: URL
+        public var bytes: Int64
+        public var modified: Date?
+    }
+
+    public static let owners = ["claude", "codex", "copilot"]
+
+    /// Never in a backup, wherever they are: sign-ins, keys and lock files.
+    static func isSecret(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return [".credentials.json", "auth.json", "auth.json.lock", "auth.lock", ".ds_store"].contains(lower)
+            || lower.hasSuffix(".pem") || lower.hasSuffix(".key") || lower.hasSuffix(".lock")
+    }
+
+    /// What each part is, relative to its agent's folder: a file, or a folder
+    /// (`/` at the end) taken whole but for what's left out.
+    static func rules(owner: String, kind: BackupKind) -> (take: [String], leave: [String]) {
+        switch (owner, kind) {
+        case ("claude", .chats):
+            return (["projects/", "history.jsonl", "file-history/", "plans/"], ["projects/*/memory/"])
+        case ("claude", .memory):
+            return (["projects/*/memory/", "CLAUDE.md", "rules/", "agent-memory/"], [])
+        case ("claude", .settings):
+            return (["settings.json", "keybindings.json", "themes/", "skills/", "commands/", "output-styles/", "agents/", "workflows/",
+                     "plugins/installed_plugins.json", "plugins/known_marketplaces.json"], ["skills/.trash/"])
+        case ("codex", .chats):
+            return (["sessions/", "archived_sessions/", "history.jsonl", "session_index.jsonl"], [])
+        case ("codex", .memory):
+            return (["AGENTS.md", "memories/", "memories_1.sqlite", "memories_1.sqlite-wal", "memories_1.sqlite-shm"], [])
+        case ("codex", .settings):
+            return (["config.toml", "hooks.json", "prompts/", "skills/", "rules/"], [])
+        case ("copilot", .chats):
+            return (["session-state/"], [])
+        default:
+            return ([], [])
+        }
+    }
+
+    /// The files of one part, by its rules; secrets never.
+    public static func files(owner: String, kind: BackupKind, roots: Roots = .standard()) -> [File] {
+        guard let root = roots.root(owner) else { return [] }
+        let (take, leave) = rules(owner: owner, kind: kind)
+        let manager = FileManager.default
+        var found: [File] = []
+        func left(_ relative: String) -> Bool {
+            leave.contains { pattern in matches(relative, pattern) }
+        }
+        func add(_ url: URL, _ relative: String) {
+            guard !isSecret(url.lastPathComponent), !left(relative) else { return }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+            guard values?.isRegularFile == true else { return }
+            found.append(File(archivePath: owner + "/" + relative, url: url, bytes: Int64(values?.fileSize ?? 0),
+                              modified: values?.contentModificationDate))
+        }
+        for pattern in take {
+            for match in expand(pattern, in: root) {
+                let relative = String(match.path.dropFirst(root.path.count + 1))
+                if pattern.hasSuffix("/") {
+                    // Paths relative to the folder, as walked (a URL walk may name /var as /private/var).
+                    guard let walker = manager.enumerator(atPath: match.path) else { continue }
+                    for case let inside as String in walker {
+                        add(match.appendingPathComponent(inside), relative + "/" + inside)
+                    }
+                } else {
+                    add(match, relative)
+                }
+            }
+        }
+        if owner == "claude", kind == .settings, manager.fileExists(atPath: roots.claudeJSON.path) {
+            let values = try? roots.claudeJSON.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            found.append(File(archivePath: "claude.json", url: roots.claudeJSON, bytes: Int64(values?.fileSize ?? 0),
+                              modified: values?.contentModificationDate))
+        }
+        // One of each, should rules overlap.
+        var seen = Set<String>()
+        return found.filter { seen.insert($0.archivePath).inserted }
+    }
+
+    /// Each agent's chats, memory and settings, counted.
+    public static func scan(roots: Roots = .standard()) -> [BackupItem] {
+        owners.flatMap { owner in
+            BackupKind.allCases.compactMap { kind -> BackupItem? in
+                guard !rules(owner: owner, kind: kind).take.isEmpty else { return nil }
+                let list = files(owner: owner, kind: kind, roots: roots)
+                let dates = list.compactMap(\.modified)
+                return BackupItem(owner: owner, kind: kind, files: chats(in: list, owner: owner, kind: kind),
+                                  bytes: list.reduce(0) { $0 + $1.bytes }, oldest: dates.min(), newest: dates.max())
+            }
+        }
+    }
+
+    /// How many to say: for chats, the conversations (not every file they keep); else the files.
+    static func chats(in list: [File], owner: String, kind: BackupKind) -> Int {
+        guard kind == .chats else { return list.count }
+        switch owner {
+        case "claude":
+            // A transcript right inside a project's folder is one conversation.
+            return list.filter { $0.archivePath.hasPrefix("claude/projects/") && $0.archivePath.hasSuffix(".jsonl")
+                && $0.archivePath.split(separator: "/").count == 4 }.count
+        case "codex":
+            return list.filter { $0.url.lastPathComponent.hasPrefix("rollout-") }.count
+        case "copilot":
+            return Set(list.compactMap { $0.archivePath.split(separator: "/").dropFirst(2).first.map(String.init) }).count
+        default:
+            return list.count
+        }
+    }
+
+    /// "projects/*/memory/" against a path, a folder pattern matching what's inside it.
+    static func matches(_ path: String, _ pattern: String) -> Bool {
+        let parts = pattern.split(separator: "/", omittingEmptySubsequences: true)
+        let names = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard names.count >= parts.count else { return false }
+        if !pattern.hasSuffix("/"), names.count != parts.count { return false }
+        return zip(parts, names).allSatisfy { $0 == "*" || $0 == $1 }
+    }
+
+    /// A rule's paths that exist: "projects/*/memory/" is each project's memory folder.
+    static func expand(_ pattern: String, in root: URL) -> [URL] {
+        let manager = FileManager.default
+        var current = [root]
+        for part in pattern.split(separator: "/") {
+            current = current.flatMap { folder -> [URL] in
+                if part == "*" {
+                    // By name, under the folder as given: paths stay under the root as it's named.
+                    return ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+                        .map { folder.appendingPathComponent($0) }.filter(isFolder)
+                }
+                let next = folder.appendingPathComponent(String(part))
+                return manager.fileExists(atPath: next.path) ? [next] : []
+            }
+        }
+        return current
+    }
+
+    static func isFolder(_ url: URL) -> Bool {
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && folder.boolValue
+    }
+
+    // MARK: - Writing one
+
+    /// Writes the files and `extra` ones (path, contents) into a zip at `zip`,
+    /// the manifest at its top. Blocking; `progress` is told files done of all.
+    public static func write(
+        _ list: [File], extra: [(String, Data)], manifest: BackupManifest, to zip: URL,
+        progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) throws {
+        let manager = FileManager.default
+        let stage = manager.temporaryDirectory.appendingPathComponent("AgentBuddy-backup-\(UUID().uuidString.prefix(8))")
+        try manager.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: stage) }
+        // Each file by a link at its path in the backup: zip takes what it points to.
+        var names: [String] = []
+        for file in list {
+            let link = stage.appendingPathComponent(file.archivePath)
+            try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.createSymbolicLink(at: link, withDestinationURL: file.url)
+            names.append(file.archivePath)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        for (path, data) in [(manifestName, try encoder.encode(manifest))] + extra {
+            let target = stage.appendingPathComponent(path)
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: target)
+            names.insert(path, at: 0)
+        }
+        try? manager.removeItem(at: zip)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        process.currentDirectoryURL = stage
+        process.arguments = ["-X", "-@", zip.path]
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let total = names.count
+        let counter = Counter()
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let text = String(decoding: handle.availableData, as: UTF8.self)
+            let added = text.components(separatedBy: "adding: ").count - 1
+            if added > 0 {
+                progress(counter.add(added), total)
+            }
+        }
+        input.fileHandleForWriting.write(Data((names.joined(separator: "\n") + "\n").utf8))
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        output.fileHandleForReading.readabilityHandler = nil
+        guard process.terminationStatus == 0 else {
+            throw ReadError("zip stopped (\(process.terminationStatus)) before the backup was written.")
+        }
+        progress(total, total)
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private var value = 0
+        private let lock = NSLock()
+
+        func add(_ count: Int) -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            value += count
+            return value
+        }
+    }
+
+    // MARK: - Bringing one in
+
+    /// What a backup says it holds, read from its top.
+    public static func manifest(of zip: URL) -> BackupManifest? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-p", zip.path, manifestName]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return process.terminationStatus == 0 ? try? decoder.decode(BackupManifest.self, from: data) : nil
+    }
+
+    public struct Restored: Equatable, Sendable {
+        public var added = 0
+        public var replaced = 0
+        /// Already here, and kept as they are.
+        public var kept = 0
+        /// The `extra` files' contents (Agent Buddy's settings), by path.
+        public var extra: [String: Data] = [:]
+    }
+
+    /// Brings the parts in `items` ("claude.chats"…) back into their agents'
+    /// folders: what's missing added; what's here kept, or with `replace`, the
+    /// backup's put in its place. Chats kept by folder (Claude Code's) follow a
+    /// home folder that's changed. `extra` paths come back as data. Blocking.
+    public static func restore(
+        _ zip: URL, items: Set<String>, replace: Bool, extra: [String] = [], roots: Roots = .standard(),
+        progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
+    ) throws -> Restored {
+        guard let manifest = manifest(of: zip) else { throw ReadError("This isn't an Agent Buddy backup, or it can't be read.") }
+        let manager = FileManager.default
+        let stage = manager.temporaryDirectory.appendingPathComponent("AgentBuddy-restore-\(UUID().uuidString.prefix(8))")
+        try manager.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: stage) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = ["-x", "-k", zip.path, stage.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw ReadError("The backup couldn't be opened (ditto \(process.terminationStatus)).") }
+
+        var restored = Restored()
+        for path in extra {
+            restored.extra[path] = try? Data(contentsOf: stage.appendingPathComponent(path))
+        }
+        // Claude Code names a project's folder by its path: under another home, the new one's.
+        let oldPrefix = Projects.claudeName(of: manifest.home)
+        let newPrefix = Projects.claudeName(of: roots.home.path)
+        var moves: [(URL, URL)] = []
+        for owner in owners {
+            let from = stage.appendingPathComponent(owner)
+            guard let root = roots.root(owner), let walker = manager.enumerator(atPath: from.path) else { continue }
+            for case let inside as String in walker {
+                let file = from.appendingPathComponent(inside)
+                guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+                var relative = inside
+                guard let kind = kind(of: relative, owner: owner), items.contains(owner + "." + kind.rawValue), !isSecret(file.lastPathComponent) else { continue }
+                if owner == "claude", relative.hasPrefix("projects/"), oldPrefix != newPrefix {
+                    let parts = relative.split(separator: "/", maxSplits: 2).map(String.init)
+                    if parts.count == 3, parts[1].hasPrefix(oldPrefix) {
+                        relative = "projects/" + newPrefix + parts[1].dropFirst(oldPrefix.count) + "/" + parts[2]
+                    }
+                }
+                moves.append((file, root.appendingPathComponent(relative)))
+            }
+        }
+        if items.contains("claude.settings") {
+            let file = stage.appendingPathComponent("claude.json")
+            if manager.fileExists(atPath: file.path) {
+                moves.append((file, roots.claudeJSON))
+            }
+        }
+        for (index, (file, target)) in moves.enumerated() {
+            if manager.fileExists(atPath: target.path) {
+                if replace, !manager.contentsEqual(atPath: file.path, andPath: target.path) {
+                    _ = try manager.replaceItemAt(target, withItemAt: file)
+                    restored.replaced += 1
+                } else {
+                    restored.kept += 1
+                }
+            } else {
+                try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try manager.moveItem(at: file, to: target)
+                restored.added += 1
+            }
+            if index % 50 == 0 {
+                progress(index, moves.count)
+            }
+        }
+        progress(moves.count, moves.count)
+        return restored
+    }
+
+    /// Which part a path in a backup belongs to, by the same rules it was made with.
+    static func kind(of relative: String, owner: String) -> BackupKind? {
+        // Memory first: Claude Code's sits inside its chats' folder.
+        for kind in [BackupKind.memory, .settings, .chats] {
+            let (take, leave) = rules(owner: owner, kind: kind)
+            if leave.contains(where: { matches(relative, $0) }) { continue }
+            if take.contains(where: { matches(relative, $0) }) {
+                return kind
+            }
+        }
+        return nil
+    }
+}

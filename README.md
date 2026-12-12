@@ -8,6 +8,7 @@ A super light app for managing all your LLM AI tools.
 - **Agent windows:** every prompt of a session with its answer and steps, LaTeX formulas typeset, and a summary of the changes it made, on frosted glass. Search them, keep several as tabs of one window, and ask more, even while the agent works, taking along the words you've selected in Zed, Safari, Chrome, VS Code and other apps. Open the session here in Agent Buddy, or jump to where it's open; lights show where it's open and how well it's reached.
 - **New sessions:** start a Claude Code or Codex session from Agent Buddy, in a folder you've worked in, on this Mac or a server.
 - **Projects:** every folder your agents work in, as Claude's projects are: its sessions, a box to start one there, its instructions (CLAUDE.md, AGENTS.md) and Claude Code's memory of it, to read and edit. Star, name, describe or hide them.
+- **Back up and migrate:** what every agent keeps on this Mac, counted: Claude Code's, Codex's and Copilot's chats, their memory and instructions, their settings, and Agent Buddy's own. One click backs it all up into one file you choose where to keep (sign-ins and keys stay out); Migrate brings a backup in, on this Mac or a new one. Nothing is backed up by itself.
 - **Token usage statistics:** today, 7 days and 30 days, by agent, model, server and job.
 - **Remote server management:** agents you run on your servers over SSH are followed too.
 - **Stay awake:** the Mac stays awake while agents work, until they're done.
@@ -355,6 +356,7 @@ Two more flags help with troubleshooting:
 .build/debug/AgentBuddy --selftest-projects [--picture FOLDER]                 # the Projects window, from samples (nothing of yours read)
 .build/debug/AgentBuddy --selftest-hub [--picture FOLDER]                      # Agent Buddy's window, each page from samples (nothing of yours read)
 .build/debug/AgentBuddyChecks --projects                                       # how many sessions and projects on this Mac, and how fast they're read (no names)
+.build/debug/AgentBuddyChecks --backup-scan                                    # what a backup of this Mac would hold, counted (nothing read or written)
 .build/debug/AgentBuddy --selftest-update "build/Agent Buddy.app" [--picture PNG]  # install updates from a stand-in for GitHub into a scratch copy (yours isn't touched)
 swift run AgentBuddyChecks --watch 60                                         # print what the watcher sees for a minute
 .build/debug/AgentBuddy --where <session log> [--on SERVER]                   # where a session runs, what Jump would do and what a send would run

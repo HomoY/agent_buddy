@@ -23,6 +23,12 @@ While the window is open, Agent Buddy is in the Dock and in **⌘Tab** like any 
 
 - **Agent Windows:** every agent window with finished jobs, by day, kept for 90 days, with a search. Click one for its prompts; ↗ goes to where it runs.
 
+<img src="backup.png" width="860" alt="Back Up & Migrate">
+
+- **Backup:** what every agent keeps on this Mac, counted: Claude Code's, Codex's and Copilot's chats (with the oldest), their memory and instructions (Claude Code's memory for each project, CLAUDE.md, AGENTS.md, Codex's memories), their settings and customizations (settings, skills, commands, subagents, MCP servers), and Agent Buddy's own settings. Nothing is backed up by itself.
+  - **Back Up Everything…** puts what's ticked into one zip, where you choose. Sign-ins (`.credentials.json`, `auth.json`), keys, caches and logs are never in it. Claude Code deletes chats it hasn't touched for 30 days (its `cleanupPeriodDays`): a backup keeps them.
+  - **Migrate from a Backup…** opens one and shows what's in it: tick what to bring in, and whether what's on this Mac is kept (what's missing added) or replaced. On a Mac with another home folder, Claude Code's chats follow it. Agent Buddy's own settings take effect when it opens again (**Relaunch Agent Buddy**).
+
 <img src="settings.png" width="860" alt="Settings">
 
 - **Settings:** its four tabs, each group with room to breathe: its title and what it's for above it, its choices on a card: [more](../4-settings/README.md).

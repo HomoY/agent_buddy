@@ -31,11 +31,15 @@ enum HubSelfTest {
         model.preview(archive: Tour.sampleArchive())
         model.jobUsage.preview(Tour.sampleUsageSessions())
         let (newSessions, projects) = samples(in: work)
+        let backup = sampleBackup()
         let state = HubState()
 
         print("Agent Buddy's window")
-        check(HubPage.allCases.map(\.name) == ["New Session", "Projects", "Token Usage", "Agent Windows", "Settings"],
-              "its places: New Session, Projects, Token Usage, Agent Windows, Settings")
+        check(HubPage.allCases.map(\.name) == ["New Session", "Projects", "Token Usage", "Agent Windows", "Backup", "Settings"],
+              "its places: New Session, Projects, Token Usage, Agent Windows, Backup, Settings")
+        check(BackupPage.detail(BackupItem(owner: "claude", kind: .chats, files: 37, bytes: 1, oldest: Date()), now: Date()).hasPrefix("37 chats · since ")
+              && BackupPage.detail(BackupItem(owner: "codex", kind: .memory, files: 1, bytes: 1), now: Date()) == "1 file",
+              "a part's count: its chats and since when, or its files")
         let week = TokenStatistics.summary(model.tokenEntries ?? [], period: .week, now: Date())
         let jobs = model.jobUsage.jobs(.week, now: Date())
         check(week.total.total > 0 && !jobs.isEmpty && Set(jobs.compactMap(\.project)).count > 1,
@@ -52,7 +56,7 @@ enum HubSelfTest {
             for page in HubPage.allCases {
                 state.page = page
                 for dark in page == .tokens || page == .projects ? [false, true] : [false] {
-                    let view = HubView(state: state, newSessions: newSessions, projects: projects, read: { _ in })
+                    let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { _ in })
                         .environmentObject(model)
                         .environmentObject(settings)
                         .defaultAppStorage(defaults)
@@ -70,9 +74,19 @@ enum HubSelfTest {
                         ProjectsSelfTest.picture(view, size: NSSize(width: 900, height: 1100), to: folder.appendingPathComponent("settings-\(tab.rawValue).png"))
                     }
                 }
+                // Bringing a backup in: what's in it, and how.
+                if page == .backup {
+                    backup.migration = BackupModel.Migration(
+                        file: URL(fileURLWithPath: "/Volumes/Backup/Agent Buddy Backup 2026-12-12.zip"),
+                        manifest: BackupManifest(made: Date().addingTimeInterval(-86_400), app: "Agent Buddy 1.0.0", home: "/Users/someone-else", items: backup.items),
+                        chosen: Set(backup.items.map(\.id)))
+                    ProjectsSelfTest.picture(MigrateSheet(model: backup).environmentObject(model).environmentObject(settings),
+                                             size: NSSize(width: 560, height: 560), to: folder.appendingPathComponent("hub-migrate.png"))
+                    backup.migration = nil
+                }
                 // The tokens page whole: what's below the chart too.
                 if page == .tokens {
-                    let view = HubView(state: state, newSessions: newSessions, projects: projects, read: { _ in })
+                    let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { _ in })
                         .environmentObject(model)
                         .environmentObject(settings)
                         .defaultAppStorage(defaults)
@@ -82,6 +96,23 @@ enum HubSelfTest {
         }
         print(failures == 0 ? "Hub self-test passed." : "\(failures) hub check(s) failed.")
         return failures == 0 ? 0 : 1
+    }
+
+    /// The Backup page's samples: what a Mac's agents might keep.
+    static func sampleBackup() -> BackupModel {
+        let backup = BackupModel()
+        let day: (Double) -> Date = { Date().addingTimeInterval(-$0 * 86_400) }
+        backup.preview([
+            BackupItem(owner: "claude", kind: .chats, files: 37, bytes: 1_110_000_000, oldest: day(26), newest: day(0)),
+            BackupItem(owner: "claude", kind: .memory, files: 72, bytes: 188_000),
+            BackupItem(owner: "claude", kind: .settings, files: 41, bytes: 1_600_000),
+            BackupItem(owner: "codex", kind: .chats, files: 156, bytes: 118_700_000, oldest: day(80), newest: day(1)),
+            BackupItem(owner: "codex", kind: .memory, files: 2, bytes: 45_000),
+            BackupItem(owner: "codex", kind: .settings, files: 12, bytes: 330_000),
+            BackupItem(owner: "copilot", kind: .chats, files: 2, bytes: 8_400_000, oldest: day(40), newest: day(9)),
+            BackupItem(owner: "agentbuddy", kind: .settings, files: 1, bytes: 96_000),
+        ])
+        return backup
     }
 
     /// The New Session and Projects pages' samples: folders as the tour's, and

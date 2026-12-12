@@ -1430,6 +1430,13 @@ if arguments.first == "--stats" {
     } else {
         print("Zed: no selection saved")
     }
+} else if arguments.first == "--backup-scan" {
+    // What a backup of this Mac would hold, counted (nothing read, nothing written).
+    let started = Date()
+    for item in Backup.scan() {
+        print("\(item.id): \(item.files) · \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))")
+    }
+    print("counted in \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
 } else if arguments.first == "--projects" {
     // This Mac's sessions as the Projects window reads them: how many, and how fast (no names).
     let started = Date()
@@ -1506,6 +1513,7 @@ if arguments.first == "--stats" {
     checkBranches()
     checkUpdates()
     checkProjects()
+    checkBackup()
     checkRoundTrip()
     checkMissedJobs()
     checkArchive()

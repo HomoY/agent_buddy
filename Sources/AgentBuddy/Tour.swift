@@ -478,6 +478,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("ab-tour-window-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: work) }
         let (newSessions, projects) = HubSelfTest.samples(in: work)
+        let backup = HubSelfTest.sampleBackup()
         let home = ProjectsView.home
         ProjectsView.home = work.path
         defer { ProjectsView.home = home }
@@ -486,7 +487,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for page in HubPage.allCases {
             state.page = page
-            let view = HubView(state: state, newSessions: newSessions, projects: projects, read: { _ in })
+            let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { _ in })
                 .environmentObject(model)
                 .environmentObject(settings)
                 .defaultAppStorage(defaults)
