@@ -5,15 +5,19 @@ import ApplicationServices
 import Combine
 
 /// What you've selected in another app, for the agent windows' message box:
-/// Zed's from its database (no permission needed), any other app's through
-/// Accessibility, once you allow it. It's watched only while an agent window is
-/// open, kept only in memory, and goes only with a prompt you send.
+/// Zed's from its database (no permission needed), VS Code's from Agent Buddy's
+/// extension there (none needed either), any other app's through Accessibility,
+/// once you allow it. It's watched only while an agent window is open, kept only
+/// in memory (the extension's files go when the last agent window closes), and
+/// goes only with a prompt you send.
 @MainActor
 final class SelectionWatcher: ObservableObject {
     struct Selection: Equatable {
         enum Kind: Equatable {
             /// From Zed's database: shown while it's selected there.
             case zed
+            /// From Agent Buddy's VS Code extension: shown while it's selected there.
+            case editor
             /// Read through Accessibility: shown while it's selected there.
             case accessibility
             /// Copied (⌘C) in an app that doesn't tell Accessibility what's
@@ -68,7 +72,8 @@ final class SelectionWatcher: ObservableObject {
         }
     }
     /// VS Code (or its kin), when it's the app you came from and keeps what you
-    /// select to itself, until you let Agent Buddy switch on its screen reader mode.
+    /// select to itself: without Agent Buddy's extension, until you let Agent
+    /// Buddy switch on its screen reader mode.
     @Published private(set) var closedEditor: String?
     /// Whether Agent Buddy may read other apps' selections (Accessibility).
     @Published private(set) var trusted = AXIsProcessTrusted()
@@ -109,7 +114,10 @@ final class SelectionWatcher: ObservableObject {
     private init() {
         // VS Code goes back as it was when Agent Buddy quits.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.closeEditors() }
+            MainActor.assumeIsolated {
+                self?.closeEditors()
+                EditorSelections.stopWatching()
+            }
         }
         // What you select in an agent window's answer or steps.
         NotificationCenter.default.addObserver(forName: MarkdownView.selectionDidChange, object: nil, queue: .main) { [weak self] note in
@@ -158,6 +166,8 @@ final class SelectionWatcher: ObservableObject {
         guard timer == nil else { return }
         // What was copied before an agent window opened isn't news.
         lastCopy = NSPasteboard.general.changeCount
+        // VS Code's extension writes what's selected while this is here.
+        EditorSelections.startWatching()
         Diagnostics.log("selection: watching; Accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"), VS Code \(editorsAllowed() ? "on" : "off")")
         if enabled(), editorsAllowed(), AXIsProcessTrusted() {
             openEditors()
@@ -180,6 +190,7 @@ final class SelectionWatcher: ObservableObject {
         closedEditor = nil
         lastZedKey = nil
         closeEditors()
+        EditorSelections.stopWatching()
     }
 
     /// Hide it until the selection changes: dismissed, or sent with a prompt.
@@ -275,15 +286,22 @@ final class SelectionWatcher: ObservableObject {
         let pid = target.processIdentifier
         let isZed = bundleID.hasPrefix("dev.zed.Zed")
         let inFront = frontmost?.processIdentifier == pid
-        // VS Code tells Accessibility what's selected only in its screen reader mode.
+        // VS Code says what's selected through Agent Buddy's extension, if it's
+        // there; else to Accessibility only in its screen reader mode.
         let isEditor = Self.isVSCode(bundleID)
+        let shared = isEditor ? target.bundleURL.flatMap { EditorSelections.latest(appPath: $0.path) } : nil
         let allowed = editorsAllowed()
-        if isEditor, trusted, allowed {
+        // A webview in front instead of a text editor (LaTeX Workshop's PDF viewer):
+        // its selection only Accessibility sees, with VS Code's accessibility on. With
+        // its screen reader mode set off, that's quiet: no screen reader mode, no sounds.
+        let webview = shared?.tab
+        let quiet = shared?.accessibilitySupport == "off"
+        if isEditor, trusted, shared == nil ? allowed : webview != nil && (quiet || allowed) {
             openEditor(target)
-        } else if !allowed, !switched.isEmpty {
+        } else if !switched.isEmpty, shared == nil ? !allowed : !(quiet || webview != nil && allowed) {
             closeEditors()
         }
-        let closed = isEditor && trusted && !allowed ? name : nil
+        let closed = isEditor && shared == nil && trusted && !allowed ? name : nil
         if closed != closedEditor {
             closedEditor = closed
         }
@@ -297,6 +315,13 @@ final class SelectionWatcher: ObservableObject {
                 return
             }
         }
+        if let shared, webview == nil {
+            settle(shared.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .nothing : .found(Self.selection(shared, app: name)),
+                   mark: nil, from: .editor, app: name)
+            return
+        }
+        // A PDF in a browser (Vivaldi, Chrome): its selection is in a page within the page.
+        let deep = webview != nil || Self.isChromiumBrowser(bundleID)
         let known = lastZedKey
         let servers = self.servers()
         reading = true
@@ -307,8 +332,8 @@ final class SelectionWatcher: ObservableObject {
             if isZed {
                 (read, mark) = Self.zed(bundleID: bundleID, app: name, known: known, servers: servers)
             } else if trusted {
-                let found = Self.accessibility(pid: pid, app: name)
-                read = found.selection.map(Read.found) ?? .nothing
+                let found = Self.accessibility(pid: pid, app: name, deep: deep, editorPage: webview == nil)
+                read = found.selection.map { Read.found(Self.named($0, by: webview)) } ?? .nothing
                 missing = found.missing
             } else {
                 read = .nothing
@@ -386,6 +411,33 @@ final class SelectionWatcher: ObservableObject {
 
     // MARK: - VS Code
 
+    /// As Agent Buddy's VS Code extension says it.
+    static func selection(_ shared: EditorSelections.Shared, app: String) -> Selection {
+        Selection(kind: .editor, app: app, file: shared.file, host: shared.host, lines: shared.lines,
+                  title: shared.file == nil ? shared.name : nil, text: shared.text,
+                  id: "editor|\(shared.window)|\(shared.file ?? shared.name ?? "")|\(shared.start ?? 0)-\(shared.end ?? 0)|\(shared.text.hashValue)")
+    }
+
+    /// How installing the extension from an agent window went, while it's said.
+    @Published private(set) var installNote: String?
+
+    /// Installs Agent Buddy's extension in the editor named (from an agent window's link).
+    func installExtension(_ app: String) {
+        let running = NSWorkspace.shared.runningApplications.first { Self.isVSCode($0.bundleIdentifier ?? "") && $0.localizedName == app }?
+            .bundleURL?.standardizedFileURL
+        installNote = "Installing Agent Buddy's extension in \(app)\u{2026}"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let editors = VSCodeExtension.editors()
+            let editor = editors.first { $0.app.standardizedFileURL == running } ?? editors.first
+            let failed = editor.map(VSCodeExtension.install(in:)) ?? "No VS Code on this Mac."
+            await self?.installed(failed, in: app)
+        }
+    }
+
+    private func installed(_ failed: String?, in app: String) {
+        installNote = failed ?? "Installed. Select something in \(app): it shows here."
+    }
+
     /// Asks first, since VS Code changes while it's in screen reader mode; then switches it on.
     func offerEditors(_ app: String) {
         let alert = NSAlert()
@@ -431,7 +483,7 @@ final class SelectionWatcher: ObservableObject {
         if done {
             Self.remembered.insert(Self.mark(app))
         }
-        Diagnostics.log("selection: \(done ? "switched on" : "couldn't switch on") screen reader mode in \(app.localizedName ?? "VS Code")")
+        Diagnostics.log("selection: \(done ? "switched on" : "couldn't switch on") accessibility in \(app.localizedName ?? "VS Code")")
     }
 
     /// The VS Code processes Agent Buddy switched on, kept across a crash.
@@ -495,6 +547,28 @@ final class SelectionWatcher: ObservableObject {
         let kept = text.count > 20_000 ? String(text.prefix(20_000)) + "\n…" : text
         return Selection(kind: .copied, app: app, file: file, host: nil, lines: nil, title: file == nil ? title : nil, text: kept,
                          id: "copied|\(board.changeCount)")
+    }
+
+    /// Chromium browsers, whose PDF viewer keeps its selection in a page within the page.
+    nonisolated static func isChromiumBrowser(_ bundleID: String) -> Bool {
+        ["com.vivaldi.Vivaldi", "com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "com.operasoftware.Opera"]
+            .contains { bundleID.hasPrefix($0) }
+    }
+
+    /// A selection in VS Code's webview, named by its tab ("View: 05_cat.pdf"), or its file for a custom editor.
+    nonisolated static func named(_ found: Selection, by tab: EditorSelections.Shared.Tab?) -> Selection {
+        guard let tab else { return found }
+        var named = found
+        if let file = tab.file {
+            named.file = file
+            named.host = tab.host
+            named.title = nil
+        } else {
+            named.file = nil
+            named.title = tab.label ?? found.title
+        }
+        named.lines = nil
+        return named
     }
 
     /// VS Code and its kin (Cursor, Windsurf, VSCodium).
@@ -582,6 +656,9 @@ final class SelectionWatcher: ObservableObject {
             if isVSCode(app.bundleIdentifier ?? "") {
                 let on = electronAccessibility(app.processIdentifier)
                 line += ": its accessibility \(on.map { $0 ? "on" : "off" } ?? "won't say")"
+                let shared = app.bundleURL.flatMap { EditorSelections.latest(appPath: $0.path) }
+                line += shared.map { "; Agent Buddy's extension: \($0.text.count) characters selected, \($0.name ?? "no file")\($0.host.map { " on \($0)" } ?? "")" }
+                    ?? "; Agent Buddy's extension: not heard from (not installed, or no agent window open)"
             }
             let found = accessibility(pid: app.processIdentifier, app: name)
             if let selection = found.selection {
@@ -663,7 +740,11 @@ final class SelectionWatcher: ObservableObject {
     /// The selected text of the app's focused element (or, in a web page, of the
     /// page), with its window's file or title, and its lines where the element
     /// counts them. With none: why, for the log.
-    nonisolated private static func accessibility(pid: pid_t, app: String) -> (selection: Selection?, missing: String?) {
+    /// - Parameters:
+    ///   - deep: the selection may be in a page within the page (a PDF in a browser,
+    ///     VS Code's webview): looked for below the focus too, and where it was last.
+    ///   - editorPage: VS Code's editor, whose page of the file gives the lines (not its webviews).
+    nonisolated static func accessibility(pid: pid_t, app: String, deep: Bool = false, editorPage: Bool = true) -> (selection: Selection?, missing: String?) {
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.3)
         func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -705,6 +786,10 @@ final class SelectionWatcher: ObservableObject {
                 parent = element(attribute(current, kAXParentAttribute))
             }
         }
+        if selected == nil, deep, let found = DeepSelections.shared.find(pid: pid, from: focused) {
+            selected = found.text
+            source = found.element
+        }
         guard let selected else {
             return (nil, "nothing selected, or the app doesn't tell Accessibility (focus on \(role))")
         }
@@ -718,11 +803,15 @@ final class SelectionWatcher: ObservableObject {
             }
             title = (attribute(window, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
         }
+        // A PDF in a browser: the file, from the page's address when it's on this Mac.
+        if deep, file == nil, let url = attribute(source, "AXURL") as? URL, url.isFileURL {
+            file = url.path
+        }
         // Lines, for a file: where the selection starts and ends. VS Code and its
         // kin give a screen reader a page of the file around the selection: its
         // lines are where the status bar's cursor puts them, else where that page
         // is in the file. A file on a server has no path, only its name in the title.
-        let paged = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(isVSCode) ?? false
+        let paged = editorPage && (NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(isVSCode) ?? false)
         if paged, let whole = title {
             if file == nil {
                 file = Self.file(inTitle: whole)
@@ -761,5 +850,78 @@ final class SelectionWatcher: ObservableObject {
         let text = selected.count > 20_000 ? String(selected.prefix(20_000)) + "\n…" : selected
         return (Selection(kind: .accessibility, app: app, file: file, host: host, lines: lines, title: title, text: text,
                           id: "ax|\(pid)|\(selected.hashValue)"), nil)
+    }
+}
+
+/// Where a page within a page last held a selection (a PDF in a browser, VS Code's
+/// webview), by app: looked at first; else looked for below the focus's web area,
+/// at most every two seconds and a few hundred elements, so a page with nothing
+/// selected costs little.
+final class DeepSelections: @unchecked Sendable {
+    static let shared = DeepSelections()
+    private let lock = NSLock()
+    private var kept: [pid_t: AXUIElement] = [:]
+    private var searched: [pid_t: Date] = [:]
+
+    func find(pid: pid_t, from focused: AXUIElement) -> (text: String, element: AXUIElement)? {
+        lock.lock()
+        let last = kept[pid]
+        let recently = searched[pid].map { Date().timeIntervalSince($0) < 2 } ?? false
+        lock.unlock()
+        if let last, let text = Self.words(last) {
+            return (text, last)
+        }
+        guard !recently else { return nil }
+        lock.lock()
+        searched[pid] = Date()
+        lock.unlock()
+        // From the nearest web area above the focus (the page), down.
+        var start = focused
+        var up: AXUIElement? = focused
+        for _ in 0..<16 {
+            guard let current = up else { break }
+            if Self.attribute(current, kAXRoleAttribute) as? String == "AXWebArea" {
+                start = current
+                break
+            }
+            up = Self.element(Self.attribute(current, kAXParentAttribute))
+        }
+        var queue = [start]
+        var visited = 0
+        while !queue.isEmpty, visited < 600 {
+            let node = queue.removeFirst()
+            visited += 1
+            if node != focused, let text = Self.words(node) {
+                lock.lock()
+                kept[pid] = node
+                lock.unlock()
+                return (text, node)
+            }
+            queue += (Self.attribute(node, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        }
+        return nil
+    }
+
+    /// What an element says is selected: its text, else its text markers' (Chromium, WebKit).
+    static func words(_ element: AXUIElement) -> String? {
+        if let text = attribute(element, kAXSelectedTextAttribute) as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        guard let range = attribute(element, "AXSelectedTextMarkerRange") else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, "AXStringForTextMarkerRange" as CFString, range, &value) == .success,
+              let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return text
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private static func element(_ value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(value, to: AXUIElement.self)
     }
 }

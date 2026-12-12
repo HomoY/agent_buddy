@@ -57,22 +57,27 @@ struct ComposerControls: View {
 
     // MARK: - Mode
 
-    private struct Mode {
+    struct Mode {
         let id: String
         let name: String
         let what: String
     }
 
     private var modes: [Mode] {
+        Self.modes(agent: details.agent, own: session?.permissionMode)
+    }
+
+    /// How it may act, as the menu offers it.
+    static func modes(agent: Agent, own permissionMode: String?) -> [Mode] {
         var modes: [Mode]
-        switch details.agent {
+        switch agent {
         case .claude:
             modes = [Mode(id: "auto", name: "Auto", what: "Claude decides what's safe to do"),
                      Mode(id: "acceptEdits", name: "Accept edits", what: "it edits files; anything else that asks is refused"),
                      Mode(id: "plan", name: "Plan", what: "it plans, and changes nothing")]
             // The session's own, when it's none of these (one that skipped the checks
             // keeps them from here): nothing that asks goes through.
-            let own = session?.permissionMode ?? "default"
+            let own = permissionMode ?? "default"
             if !modes.contains(where: { $0.id == own }) {
                 modes.append(Mode(id: own, name: "Ask first", what: "anything that asks is refused, as no one's here to answer"))
             }
@@ -116,8 +121,8 @@ struct ComposerControls: View {
         let current = chosen?.model
         return Menu {
             Picker("Model", selection: Binding(
-                get: { current ?? "" },
-                set: { composing.options.model = $0 == session?.model ? nil : $0 })) {
+                get: { current.map(listed) ?? "" },
+                set: { composing.options.model = same($0, session?.model) ? nil : $0 })) {
                 ForEach(models, id: \.id) { model in
                     Text(model.name).tag(model.id)
                 }
@@ -139,16 +144,28 @@ struct ComposerControls: View {
         var models: [(id: String, name: String)]
         switch details.agent {
         case .claude:
-            models = ClaudeModels.choices.map { ($0, ClaudeModels.name($0) + " (latest)") }
+            // Each the latest of its family, by its name ("Fable 5.2"): the alias is sent, which Claude Code resolves.
+            models = ClaudeModels.choices.map { ($0, ClaudeModels.name($0)) }
         case .codex:
             models = (composing.codexModels ?? []).map { ($0.id, $0.name) }
         default:
             models = []
         }
-        for model in [session?.model, composing.options.model].compactMap({ $0 }) where !models.contains(where: { $0.id == model }) {
+        // The session's own (an older one, say), unless it's one of those.
+        for model in [session?.model, composing.options.model].compactMap({ $0 }) where !models.contains(where: { same($0.id, model) }) {
             models.insert((model, name(model)), at: 0)
         }
         return models
+    }
+
+    /// Two names of one model: Claude Code's alias and the model it stands for ("opus", "claude-opus-5-5").
+    private func same(_ first: String, _ second: String?) -> Bool {
+        details.agent == .claude ? ClaudeModels.same(first, second) : first == second
+    }
+
+    /// The menu's own name for a model: its alias's, when it's the latest of its family.
+    private func listed(_ model: String) -> String {
+        models.first { same($0.id, model) }?.id ?? model
     }
 
     private func name(_ model: String) -> String {
@@ -255,7 +272,7 @@ struct AttachedFiles: View {
                     .uiFont(11)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12)))
+                    .background(Capsule().fill(Theme.fill))
                     .help(file.path)
                 }
             }
@@ -349,10 +366,10 @@ struct ComposerChipStyle: ButtonStyle {
             .fixedSize()
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .foregroundStyle(highlighted ? Color.accentColor : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 6).fill(
-                highlighted ? Color.accentColor.opacity(configuration.isPressed ? 0.25 : 0.14)
-                    : Color.secondary.opacity(configuration.isPressed ? 0.18 : 0.0)))
+            .foregroundStyle(highlighted ? Theme.accent : Color.primary)
+            .background(Capsule().fill(
+                highlighted ? Theme.accentSoft
+                    : configuration.isPressed ? Theme.fillSelected : Theme.fill))
             .contentShape(Rectangle())
     }
 }
@@ -367,6 +384,6 @@ extension View {
             .fixedSize()
             .padding(.horizontal, 5)
             .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.accentColor.opacity(0.14) : Color.clear))
+            .background(Capsule().fill(highlighted ? Theme.accentSoft : Theme.fill))
     }
 }

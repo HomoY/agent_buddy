@@ -1,15 +1,41 @@
 import AppKit
 
-/// Agent Buddy shows no menu bar of its own, but macOS sends ⌘A, ⌘C, ⌘V, ⌘X
-/// and ⌘Z to text through the app's main menu: with none, the message box and
-/// selectable text ignore them. This menu is never shown; it carries those
-/// keys, and ⌘F, ⌘G and ⇧⌘G (search), ⌘W, ⌘M, ⌘⇧] and ⌘⇧[ (tabs), and ⌘+,
-/// ⌘− and ⌘0 (text size) for the agent windows.
+/// Agent Buddy shows a menu bar of its own only while its window is open (it's
+/// in the Dock then), but macOS sends ⌘A, ⌘C, ⌘V, ⌘X and ⌘Z to text through
+/// the app's main menu: with none, the message box and selectable text ignore
+/// them. This menu carries those keys, and ⌘N, ⇧⌘N and ⌥⌘N (a new session, a branch), ⌘F, ⌘G and ⇧⌘G (search), ⌘W, ⌘M,
+/// ⌘⇧] and ⌘⇧[ (tabs), and ⌘+, ⌘− and ⌘0 (text size) for the agent windows.
 @MainActor
 enum MainMenu {
     static func install() {
         let menu = NSMenu()
-        menu.addItem(submenu(NSMenu(title: "Agent Buddy")))
+        // Shown while Agent Buddy's window is open: what any app's first menu has.
+        let app = NSMenu(title: "Agent Buddy")
+        app.addItem(withTitle: "About Agent Buddy", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings\u{2026}", action: #selector(HubCommands.showSettings(_:)), keyEquivalent: ",").target = HubCommands.shared
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Agent Buddy", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+            .keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Agent Buddy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(submenu(app))
+
+        // A new session: in the agent window in front's folder, or chosen.
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "New Session", action: #selector(NewSessionCommands.newHere(_:)), keyEquivalent: "n").target = NewSessionCommands.shared
+        let elsewhere = file.addItem(withTitle: "New Session in\u{2026}", action: #selector(NewSessionCommands.newElsewhere(_:)), keyEquivalent: "n")
+        elsewhere.keyEquivalentModifierMask = [.command, .shift]
+        elsewhere.target = NewSessionCommands.shared
+        let branch = file.addItem(withTitle: "Branch Session", action: #selector(NewSessionCommands.branchSession(_:)), keyEquivalent: "n")
+        branch.keyEquivalentModifierMask = [.command, .option]
+        let projects = file.addItem(withTitle: "Projects", action: #selector(ProjectCommands.showProjects(_:)), keyEquivalent: "p")
+        projects.keyEquivalentModifierMask = [.command, .shift]
+        projects.target = ProjectCommands.shared
+        branch.target = NewSessionCommands.shared
+        menu.addItem(submenu(file))
 
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")

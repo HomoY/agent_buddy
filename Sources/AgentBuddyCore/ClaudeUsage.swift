@@ -11,6 +11,11 @@ public enum ClaudeUsage {
     static let patience: TimeInterval = 20
 
     public static func read() throws -> AgentReading {
+        try parse(payload: rawUsage(), profile: profile())
+    }
+
+    /// Claude Code's answer to `get_usage`, as it gives it.
+    public static func rawUsage() throws -> JSON {
         guard let claude = Executables.find("claude") else {
             throw ReadError("Claude Code (the claude command) isn't installed. Install it and sign in to see your limits.")
         }
@@ -40,7 +45,7 @@ public enum ClaudeUsage {
             if answer["subtype"].string == "error" {
                 throw ReadError("Claude Code couldn't read usage: \(answer["error"].nonEmptyString ?? "no reason given")")
             }
-            return try parse(payload: answer["response"], profile: profile())
+            return answer["response"]
         }
         if let complaint = engine.errorPreview {
             throw ReadError("Claude Code couldn't read usage: \(complaint)")
@@ -80,6 +85,10 @@ public enum ClaudeUsage {
         if let credits = creditsNote(payload["rate_limits"]["spend"]) {
             reading.notes.append(credits)
         }
+        let extra = payload["rate_limits"]["extra_usage"]
+        if extra["is_enabled"].bool == true, extra["spend_limit_reached"].bool == true {
+            reading.notes.append("Your extra usage has reached its spend limit")
+        }
         return reading
     }
 
@@ -106,7 +115,7 @@ public enum ClaudeUsage {
         let span: Span
         let percent: Double
         let resetsAt: Date?
-        /// "Up to 50% of your week": a model's share of the week.
+        /// "Up to 50% of your week": a model's share of the week; for the week, where it went.
         var detail: String?
 
         init?(_ span: Span, _ entry: JSON, percentKey: String) {
@@ -160,6 +169,12 @@ public enum ClaudeUsage {
             }
         }
 
+        // Where the week went (Claude Code, Chats, Cowork…), under the week.
+        if var week = limits[.week], let breakdown = breakdown(rateLimits["seven_day_breakdown"]) {
+            week.detail = [week.detail, breakdown].compactMap { $0 }.joined(separator: " · ")
+            limits[.week] = week
+        }
+
         let models = limits.keys.compactMap { span -> String? in
             if case .model(let name) = span { return name }
             return nil
@@ -167,7 +182,43 @@ public enum ClaudeUsage {
         let spans: [Limit.Span] = [.session, .week] + models.sorted(by: familyOrder).map { .model($0) }
         return spans.compactMap { span in
             limits[span].map(window)
+        } + dollarAllowances(rateLimits)
+    }
+
+    /// The week's share by where it was used, as Claude reports it: "Claude Code 67%, Cowork 2%" (those above nothing).
+    static func breakdown(_ breakdown: JSON) -> String? {
+        let parts = breakdown["rows"].array.compactMap { row -> (String, Double)? in
+            guard let name = row["display_name"].nonEmptyString, let share = row["percent_of_limit"].double, share >= 0.5 else { return nil }
+            return (name, share)
         }
+        .sorted { $0.1 > $1.1 }
+        guard !parts.isEmpty else { return nil }
+        return parts.map { "\($0.0) \(Int($0.1.rounded()))%" }.joined(separator: ", ")
+    }
+
+    /// Limits Claude counts in dollars (it doesn't name them yet): used of the total, and what's left.
+    static func dollarAllowances(_ rateLimits: JSON) -> [UsageWindow] {
+        let named: Set<String> = ["five_hour", "seven_day", "extra_usage", "spend"]
+        let found = (rateLimits.object ?? [:]).filter { key, value in
+            !named.contains(key) && !key.hasPrefix("seven_day_") && (value["limit_dollars"].double ?? 0) > 0 && value["used_dollars"].double != nil
+        }
+        .sorted { $0.key < $1.key }
+        return found.enumerated().map { index, entry in
+            let (key, value) = entry
+            let limit = value["limit_dollars"].double ?? 0
+            let used = value["used_dollars"].double ?? 0
+            let left = value["remaining_dollars"].double ?? max(0, limit - used)
+            return UsageWindow(
+                id: "claude.dollars.\(key)", kind: .other, title: found.count > 1 ? "Dollar allowance \(index + 1)" : "Dollar allowance",
+                usedPercent: value["utilization"].double ?? (used / limit * 100), resetsAt: Dates.parse(value["resets_at"].string),
+                detail: "\(dollars(used)) of \(dollars(limit)) used · \(dollars(left)) left")
+        }
+    }
+
+    /// "$100", "$74.43": as Claude's own pages show them, whatever this Mac's region.
+    public static func dollars(_ amount: Double) -> String {
+        let cents = (amount * 100).rounded()
+        return cents.truncatingRemainder(dividingBy: 100) == 0 ? "$\(Int(cents / 100))" : String(format: "$%.2f", cents / 100)
     }
 
     private static func window(_ limit: Limit) -> UsageWindow {
@@ -177,7 +228,7 @@ public enum ClaudeUsage {
                                usedPercent: limit.percent, resetsAt: limit.resetsAt, windowSeconds: 5 * 3600)
         case .week:
             return UsageWindow(id: "claude.weekly", kind: .weekly, title: "Weekly · All models",
-                               usedPercent: limit.percent, resetsAt: limit.resetsAt, windowSeconds: 7 * 86400)
+                               usedPercent: limit.percent, resetsAt: limit.resetsAt, windowSeconds: 7 * 86400, detail: limit.detail)
         case .model(let name):
             return UsageWindow(id: "claude.weekly.\(name)", kind: .weeklyModel, title: "Weekly · \(TextTools.capitalized(name))",
                                usedPercent: limit.percent, resetsAt: limit.resetsAt, windowSeconds: 7 * 86400, detail: limit.detail)

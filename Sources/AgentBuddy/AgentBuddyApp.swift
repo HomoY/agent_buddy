@@ -17,14 +17,47 @@ enum AgentBuddyMain {
             Snapshot.run(into: URL(fileURLWithPath: folder))
             return
         }
+        if let index = arguments.firstIndex(of: "--probe-tree"), index + 2 < arguments.count {
+            app.setActivationPolicy(.prohibited)
+            exit(SelectionProbe.tree(arguments[index + 1], to: arguments[index + 2]))
+        }
+        if let index = arguments.firstIndex(of: "--probe-selection"), index + 2 < arguments.count {
+            // Started with `open`, so macOS judges Agent Buddy, not the terminal.
+            app.setActivationPolicy(.prohibited)
+            exit(SelectionProbe.run(seconds: Double(arguments[index + 1]) ?? 120, to: arguments[index + 2]))
+        }
         if arguments.contains("--accessibility-status") {
             // Started with `open`, so macOS judges Agent Buddy, not the terminal.
             print(SelectionWatcher.status().joined(separator: "\n"))
             exit(0)
         }
+        if arguments.contains("--selftest-hub") {
+            app.setActivationPolicy(.accessory)
+            exit(HubSelfTest.run())
+        }
+        if arguments.contains("--selftest-projects") {
+            app.setActivationPolicy(.accessory)
+            exit(ProjectsSelfTest.run())
+        }
+        if arguments.contains("--selftest-popover") {
+            app.setActivationPolicy(.accessory)
+            exit(PopoverSelfTest.run())
+        }
         if arguments.contains("--selftest-panel") {
             app.setActivationPolicy(.accessory)
             exit(PanelSelfTest.run())
+        }
+        if let index = arguments.firstIndex(of: "--selftest-update"), index + 1 < arguments.count {
+            app.setActivationPolicy(.accessory)
+            exit(UpdateSelfTest.run(app: URL(fileURLWithPath: arguments[index + 1])))
+        }
+        if arguments.contains("--selftest-pins") {
+            app.setActivationPolicy(.accessory)
+            exit(PinSelfTest.run())
+        }
+        if let index = arguments.firstIndex(of: "--selftest-new-session") {
+            app.setActivationPolicy(.accessory)
+            exit(NewSessionSelfTest.run(image: index + 1 < arguments.count ? URL(fileURLWithPath: arguments[index + 1]) : nil))
         }
         if let index = arguments.firstIndex(of: "--selftest-history"), index + 1 < arguments.count {
             app.setActivationPolicy(.accessory)
@@ -67,17 +100,6 @@ enum AgentBuddyMain {
             app.setActivationPolicy(.accessory)
             let image = index + 1 < arguments.count ? URL(fileURLWithPath: arguments[index + 1]) : nil
             exit(MarkdownSelfTest.run(image: image))
-        }
-        if let index = arguments.firstIndex(of: "--selftest-remote"), index + 1 < arguments.count {
-            // Against a mock: AgentBuddyChecks --mock-ntfy
-            app.setActivationPolicy(.prohibited)
-            let serve = arguments.firstIndex(of: "--serve").flatMap { $0 + 1 < arguments.count ? TimeInterval(arguments[$0 + 1]) : nil }
-            exit(RemoteSelfTest.run(server: arguments[index + 1], serve: serve, allowSend: arguments.contains("--allow-send")))
-        }
-        if let index = arguments.firstIndex(of: "--selftest-phone"), index + 1 < arguments.count {
-            // Against a mock: AgentBuddyChecks --mock-ntfy
-            app.setActivationPolicy(.prohibited)
-            exit(PhoneSelfTest.run(server: arguments[index + 1]))
         }
         if arguments.contains("--notification-status") {
             // Run from inside the .app: Agent Buddy.app/Contents/MacOS/AgentBuddy --notification-status
@@ -129,7 +151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
     private var floating: FloatingHUDController?
     let sessionWindows = SessionDetailsController()
-    private var remoteControl: RemoteControl?
+    let newSessions = NewSessionController()
+    let projects = ProjectsController()
+    private var hub: HubController?
     private var layoutWatch: AnyCancellable?
     private var displayWatch: [AnyCancellable] = []
     private var workingWatch: AnyCancellable?
@@ -183,6 +207,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.sessionWindows.jump(key: key, info: info)
         }
         sessionWindows.onLearned = { [weak model] key, history in model?.learn(key, from: history) }
+        // Stopped from a window: the stopped turn left no end in the log; it isn't at work.
+        sessionWindows.stoppedHere = { [weak model] key in model?.stoppedHere(key) }
+        // A new session: chosen in the New Session window (the panel's ✎, ⇧⌘N, an
+        // agent window's ✎), or ⌘N in an agent window's folder; its agent window opens.
+        newSessions.start = { [weak self] agent, host, folder in self?.sessionWindows.showNew(agent: agent, host: host, folder: folder) }
+        newSessions.sources = { [weak model] in model.map { ($0.archive, $0.settings.remoteHosts) } }
+        newSessions.learn = { [weak model] key, history in model?.learn(key, from: history) }
+        model.onNewSession = { [weak self, weak popover] in
+            popover?.close()
+            self?.newSessions.show()
+        }
+        sessionWindows.chooseNewSession = { [weak self] agent, host, folder in self?.newSessions.show(agent: agent, folder: folder, host: host) }
+        // Projects: every folder the agents work in, as Claude's projects are (the panel's grid, ⇧⌘P).
+        projects.sources = { [weak model] in model?.archive }
+        projects.openSession = { [weak model] session in model?.showWindow(session.id, path: session.path) }
+        projects.start = { [weak self] agent, host, folder, prompt in
+            self?.sessionWindows.startNew(agent: agent, host: host, folder: folder, prompt: prompt)
+        }
+        let hub = HubController(model: model, newSessions: newSessions, projects: projects)
+        self.hub = hub
+        // Agent Buddy's window: a double click on the floating panel, the panel's ⧉,
+        // "Open Agent Buddy" in either's menu, ⇧⌘P for its projects.
+        model.onHub = { [weak hub, weak popover] page in
+            popover?.close()
+            hub?.show(page)
+        }
+        floating.onOpenHub = { [weak hub, weak popover] in
+            popover?.close()
+            hub?.show()
+        }
+        statusItem.onOpenHub = { [weak hub] in hub?.show() }
+        ProjectCommands.shared.open = { [weak hub] in hub?.show(.projects) }
+        HubCommands.shared.open = { [weak hub] page in hub?.show(page) }
+        NewSessionCommands.shared.here = { [weak self] in
+            guard let self else { return }
+            if let details = self.sessionWindows.details(of: NSApp.keyWindow), let folder = details.folder,
+               details.agent == .claude || details.agent == .codex {
+                self.sessionWindows.showNew(agent: details.agent, host: details.host, folder: folder, like: details)
+            } else {
+                self.newSessions.show()
+            }
+        }
+        NewSessionCommands.shared.branch = { [weak self] in
+            if let details = self?.sessionWindows.details(of: NSApp.keyWindow) {
+                self?.sessionWindows.askBranchName(of: details)
+            }
+        }
+        NewSessionCommands.shared.elsewhere = { [weak self] in
+            let details = self?.sessionWindows.details(of: NSApp.keyWindow)
+            self?.newSessions.show(agent: details?.agent, folder: details?.folder, host: details?.host)
+        }
         // A window's key and a working session's id are both "agent|server|session".
         sessionWindows.isWorking = { [weak model] key in model?.working.contains { $0.id == key } ?? false }
         // An open agent window reads its session again when a job finishes there, and
@@ -209,10 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // What taking a Codex thread over would stop: its holder's other chats at work.
         SessionKeeper.shared.isWorking = { [weak model] key in model?.working.contains { $0.id == key } ?? false }
         SessionKeeper.shared.titleOf = { [weak model] key in model?.windowInfo(key).title }
-        // Agent Buddy Remote's requests: a window's prompts, statistics, a prompt to send.
-        let remoteControl = RemoteControl(settings: settings, model: model)
-        remoteControl.start()
-        self.remoteControl = remoteControl
+        // New versions from GitHub's releases (a reminder once each; installed when asked, or by
+        // itself while nothing's at work), and a crash since last time, to report.
+        Updater.shared.notify = { [weak notifier] id, title, body in notifier?.post(id: id, title: title, body: body) }
+        Updater.shared.start(settings: settings, model: model)
         self.model = model
         self.statusItem = statusItem
         self.floating = floating
@@ -237,6 +312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in self?.apply(style, floatingPanel) }
             }
         model.start()
+    }
+
+    /// Its Dock icon clicked (while Agent Buddy's window is open): that window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        hub?.show()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

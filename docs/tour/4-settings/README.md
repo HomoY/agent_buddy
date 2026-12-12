@@ -9,7 +9,7 @@ Click the gear at the top of the popover.
 
 <img src="general-and-servers.gif" width="582" alt="Settings › General and Settings › Servers">
 
-- **General:** the agents to track, selections, agent windows opening their session here as they open, what happens while agents work, how often limits refresh, and launch at login.
+- **General:** first, **Updates**: **Check for updates once a day** (untick it to stay on the version you have: nothing is looked for or installed, and **Check Now** looks only when you ask) and **Install them by themselves**. Then the agents to track, selections, agent windows opening their session here as they open, what happens while agents work, how often limits refresh, launch at login, and **Report a Bug**.
 - **Servers:** agents on your servers, followed over SSH with your key. Their finished jobs remind you, their windows open, Jump finds them and their tokens count. Tick a server Agent Buddy suggests (from your SSH config, Zed and VS Code), or type `user@server` and click **Add**.
 
 ## While agents work

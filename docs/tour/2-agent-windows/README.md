@@ -9,7 +9,7 @@ An agent window shows one session of Claude Code, Codex, Copilot or another agen
 
 <img src="open.gif" width="582" alt="Opening an agent window from the popover">
 
-Click a finished job in the popover, its reminder, or a window under **Agent windows** (the clock at the top of the popover). Windows stay in that list for 90 days.
+Click a finished job in the popover, its reminder, or a window under **Agent Windows** in [Agent Buddy's window](../6-window/README.md) (double-click the floating panel). Windows stay in that list for 90 days.
 
 Several agent windows can be one window with tabs: choose **Merge All Agent Windows** from the Tabs menu in a window's title bar, or turn on **Open New Agent Windows as Tabs**. Drag a tab out, or choose **Move Tab to New Window**, to separate it. ⌘⇧] and ⌘⇧[ switch tabs.
 
@@ -40,7 +40,7 @@ Several agent windows can be one window with tabs: choose **Merge All Agent Wind
 
 ## The message box
 
-**Included:** the message box, with + for files, the mode, model, effort and fast mode, `@` for files, `/` for commands, dictation, Stop, and sending while it works (**Queued**).<br>
+**Included:** the message box, with + for files, the mode, model, effort and fast mode, `@` for files, `/` for commands, dictation, Stop, and sending while it works (**Queued**, **Send Now**).<br>
 **Here we show how to:** ask the agent from the window, as you would in its own.
 
 <img src="message-box.gif" width="582" alt="Files, mode, model, effort, fast mode, @ files, / commands and dictation">
@@ -51,7 +51,7 @@ Several agent windows can be one window with tabs: choose **Merge All Agent Wind
 - Type **@** and part of a name to add one of the session's files or folders, as in Zed. Type **/** for the agent's commands, your own commands and skills.
 - The **microphone** dictates into the box, as pressing fn twice does.
 - Your prompt shows at once; then its steps and answer as they come, and the usual reminder when it's done. **Stop** ends it.
-- While it works, keep typing: what you send waits its turn above the box (**Queued**, × takes it back) and goes as soon as the answer is done. Into Codex opened here, it joins the answer under way instead. **Stop** brings what's queued back to the box.
+- While it works, keep typing: what you send waits its turn above the box (**Queued**, × takes it back) and goes as soon as the answer is done. Into Codex opened here, it joins the answer under way instead. **Send Now** on one waiting stops what's under way from here, as **Stop** does, and sends it at once, ahead of the others (into Codex opened here, it joins the answer instead). **Stop** brings what's queued back to the box.
 
 ## Selections, and giving permission
 
@@ -64,9 +64,10 @@ What you select in another app shows above the box, and goes with your next prom
 
 - **Zed** needs no permission. Agent Buddy reads the selection from Zed's own database.
 - **Other apps** need Accessibility. Click *For other apps too, allow Accessibility…* under the box, then switch Agent Buddy on under **System Settings › Privacy & Security › Accessibility**.
-- **VS Code** (and Cursor, Windsurf, VSCodium) shares what's selected only in its screen reader mode:
+- **VS Code** (and Cursor, Windsurf, VSCodium) keeps what's selected to itself. Agent Buddy's small extension tells it: click *Install Agent Buddy's extension* under the box, or **Install Agent Buddy's Extension** under **Settings › General › Selections**. It needs no Accessibility, no screen reader mode, and works in windows on a server too. It writes only while an agent window is open, to a file only you can read, which Agent Buddy clears when the last one closes.
+- Without the extension, VS Code shares what's selected only in its screen reader mode, which plays sounds:
   1. Allow Accessibility as above.
-  2. Click *VS Code keeps what you select to itself… Switch that on…* under the box (or tick **…and in VS Code** under **Settings › General › Selections**).
+  2. Click *use its screen reader mode…* under the box (or tick **…or use VS Code's screen reader mode** under **Settings › General › Selections**).
   3. Click **Switch On** when Agent Buddy asks.
   4. VS Code then asks once whether you use a screen reader. Close that notice; **No** stops it sharing.
 
@@ -81,7 +82,7 @@ What you select in another app shows above the box, and goes with your next prom
 
 <img src="tree.gif" width="582" alt="The prompt tree, with prompts edited away and sent separately">
 
-Every prompt shows as a tree. The line you're on now is solid. When you rewind Claude Code to edit an earlier prompt, the prompts you left behind hang off the line, marked **Edited away**. Click any of them for what was asked and answered. A prompt sent on its own (as the message box does with `claude -p`) is marked **Sent separately**.
+Every prompt is a card of its own, with what it was and how it went, in a list down a tree's line. The line you're on now is solid. When you rewind Claude Code to edit an earlier prompt, the prompts you left behind hang off the line, marked **Edited away**. Click any of them for what was asked and answered. A prompt sent on its own (as the message box does with `claude -p`) is marked **Sent separately**.
 
 ## Search
 
@@ -93,6 +94,20 @@ Every prompt shows as a tree. The line you're on now is solid. When you rewind C
 - **⌘F**, or the magnifying glass at the foot of the window, searches every prompt and answer in the session (and the selections sent with them), whatever the case or accents.
 - It says how many prompts have the words, opens the newest with its whole answer, and marks the words in the prompt and in the answer.
 - Return or ⌘G goes to the next, ⇧⌘G to the one before; Esc ends the search.
+
+## A new session
+
+**Included:** a new Claude Code or Codex session from Agent Buddy, in a folder you've worked in, on this Mac or a server.<br>
+**Here we show how to:** start one without opening the agent first: pick the folder, then send the first prompt. Or branch a session you have.
+
+<img src="new-session.gif" width="582" alt="The New Session window, a new session's agent window, and its first prompt">
+
+- **✎** in the menu bar panel, or **⇧⌘N**, opens **New Session**: the folders your agents worked in, newest first, on this Mac (read from their logs) and on your servers (from the agent windows Agent Buddy keeps). Type to filter; pick the agent, then **Start** (or double-click).
+- **Choose Folder…** takes any folder on this Mac; **Folder on a Server…**, a path on one of your servers.
+- In an agent window, **⌘N** (or **✎** in its title bar) begins one in the same folder at once, with what its box has chosen: how it may act, the model, effort, fast mode.
+- The new agent window is empty until you send. Your first prompt begins the session in that folder, as `claude -p --session-id …` or `codex exec` would; from then on it's a session like any other: its answer, **Jump to**, **Open here**, the reminder when it's done.
+- **Branch from any prompt:** the branch icon at the right of a finished prompt, or right-click it and choose **Branch from Here**; **Branch This Session** in the ✎ menu (**⌥⌘N**) branches from the latest. Name it first (it suggests *Branch of …*). A branch is a new session with the conversation up to there; the session itself stays as it is. Its window takes the name and shows that conversation, with a line where the branch begins; the agent keeps the name, so Claude Code's `/resume` list and Codex's thread list show it too. Codex's is made at once and its window opens on it; Claude Code's is made by your first prompt (`--fork-session --resume-session-at --name`). It's sent as the session's own box would send it.
+- Choose how it may act first: no one's there to give permission, so **Ask first** refuses edits. A new Claude Code session on this Mac starts with your own default mode (`permissions.defaultMode` in `~/.claude/settings.json`), if you've set one.
 
 ## Frosted glass, and small windows
 

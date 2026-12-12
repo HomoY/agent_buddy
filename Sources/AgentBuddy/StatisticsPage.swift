@@ -70,36 +70,36 @@ struct StatisticsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Show", selection: $byJob) {
-                Text("Totals").tag(false)
-                Text("By job").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            Picker("Period", selection: $period) {
-                Text("Today").tag(StatsPeriod.day)
-                Text("7 days").tag(StatsPeriod.week)
-                Text("30 days").tag(StatsPeriod.month)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: period) { _ in hovered = nil }
+            PillPicker(choices: [(false, "Totals"), (true, "By job")], selection: $byJob, stretch: true)
+            PillPicker(choices: [(StatsPeriod.day, "Today"), (.week, "7 days"), (.month, "30 days")], selection: $period, stretch: true)
+                .onChange(of: period) { _ in hovered = nil }
 
             if byJob {
                 JobsTokenList(store: model.jobUsage, period: period, expanded: openJobs)
             } else if let entries = model.tokenEntries {
                 let summary = TokenStatistics.summary(entries, period: period, now: model.now)
-                VStack(alignment: .leading, spacing: 12) {
-                    headline(summary)
-                    agents(summary)
-                    if !settings.remoteHosts.isEmpty {
-                        places(summary)
+                VStack(alignment: .leading, spacing: 10) {
+                    // Each part on a card of its own, as Typeless lays out a page.
+                    VStack(alignment: .leading, spacing: 12) {
+                        headline(summary)
+                        agents(summary)
+                        if !settings.remoteHosts.isEmpty {
+                            places(summary)
+                        }
                     }
-                    Divider()
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card(radius: 14)
                     overTime(summary)
-                    Divider()
-                    kinds(summary)
-                    models(summary)
+                        .padding(13)
+                        .card(radius: 14)
+                    VStack(alignment: .leading, spacing: 12) {
+                        kinds(summary)
+                        models(summary)
+                    }
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card(radius: 14)
                     Text(settings.remoteHosts.isEmpty
                         ? "Counted from the session logs on this Mac. Add servers in Settings to count your remote terminals too. Cache reads are the agents re-reading earlier context. Copilot counts a session when it ends."
                         : "Counted from the session logs on this Mac and your servers. Cache reads are the agents re-reading earlier context. Copilot counts a session when it ends.")
@@ -371,8 +371,16 @@ struct StackedBarChart: View {
     let bars: [StatsBar]
     let period: StatsPeriod
     @Binding var hovered: Int?
-    private let plotHeight: CGFloat = 110
+    /// Taller in Agent Buddy's window than in the popover.
+    private let plotHeight: CGFloat
     private let axisWidth: CGFloat = 30
+
+    init(bars: [StatsBar], period: StatsPeriod, hovered: Binding<Int?>, plotHeight: CGFloat = 110) {
+        self.bars = bars
+        self.period = period
+        _hovered = hovered
+        self.plotHeight = plotHeight
+    }
 
     var body: some View {
         let top = Self.niceCeiling(bars.map(\.total).max() ?? 0)

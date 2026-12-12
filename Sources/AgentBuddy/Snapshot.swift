@@ -67,7 +67,7 @@ enum Snapshot {
         }
         if let light = NSAppearance(named: .aqua) {
             // Each tab of Settings.
-            for tab in SettingsTab.allCases where tab != .phone {
+            for tab in SettingsTab.allCases {
                 let page = SettingsPage(tab: tab, done: {}).environmentObject(model).environmentObject(settings).frame(width: 350)
                 write(page, appearance: light, to: folder.appendingPathComponent("settings-\(tab.rawValue)-light.png"))
             }
@@ -246,18 +246,6 @@ enum Snapshot {
         if let light = NSAppearance(named: .aqua) {
             write(HistoryPage().environmentObject(model).environmentObject(settings).frame(width: 350), appearance: light,
                   to: folder.appendingPathComponent("windows-light.png"))
-        }
-        // The iPhone settings, turned on in a scratch domain so yours stay as they are.
-        let scratch = "io.github.homoy.agentbuddy.snapshot"
-        if let defaults = UserDefaults(suiteName: scratch), let light = NSAppearance(named: .aqua) {
-            defaults.removePersistentDomain(forName: scratch)
-            let phoneSettings = AppSettings(defaults: defaults)
-            phoneSettings.phoneEnabled = true
-            let phoneModel = AppModel(settings: phoneSettings, notifier: Notifier())
-            let page = SettingsPage(tab: .phone, phoneSetupOpen: true, done: {})
-                .environmentObject(phoneModel).environmentObject(phoneSettings).frame(width: 350)
-            write(page, appearance: light, to: folder.appendingPathComponent("settings-phone-light.png"))
-            defaults.removePersistentDomain(forName: scratch)
         }
         print("Wrote snapshots to \(folder.path)")
     }

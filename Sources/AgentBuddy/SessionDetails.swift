@@ -7,11 +7,85 @@ import SwiftUI
 /// One agent window's details: the prompts asked there as a tree, and where it runs.
 @MainActor
 final class SessionDetails: ObservableObject {
-    let key: String
+    /// "agent|server|session": a new Codex session's changes once Codex names it.
+    private(set) var key: String
     let agent: Agent
     /// The server, for a session that ran on one.
     let host: String?
-    let sessionID: String
+    private(set) var sessionID: String
+    /// A new session, until its log is read: where it's to begin, how it may act,
+    /// and whether its first prompt has gone.
+    @Published private(set) var fresh: Fresh?
+    /// A new Codex session took the id Codex gave it: the old key, the new.
+    var onAdopt: ((String, String) -> Void)?
+
+    struct Fresh: Equatable {
+        var folder: String
+        /// Claude Code's own default permission mode, which a new session takes.
+        var mode: String?
+        var started = false
+        /// The first prompt failed: if the session wasn't made, the next begins it.
+        var failed = false
+        /// A branch: the session it's of, whose history it takes.
+        var branchOf: Branch?
+    }
+
+    /// The session a branch is of: its id, its name, its prompts so far, and how
+    /// its box would send (its mode, model and effort, which the branch keeps).
+    struct Branch: Equatable {
+        var sessionID: String
+        var title: String
+        var prompts: Int
+        var request: PromptSender.Request
+        /// From an earlier turn, not the latest: Claude Code's last answer message in it.
+        var at: String?
+        /// The name it's given (the agent keeps it as the session's).
+        var name: String?
+        /// The session's history through where it branches, shown until the branch's own log has it.
+        var earlier: SessionHistory?
+        /// Where that history's steps are read: the session's log.
+        var earlierLog: String?
+    }
+
+    /// What the window shows: the session's history, or a branch's before its own
+    /// log has it (the session's, through where it branches).
+    var shownHistory: SessionHistory? {
+        history ?? fresh?.branchOf?.earlier
+    }
+
+    /// Asked for a branch, from the ✎ menu (the latest turn) or a prompt's own
+    /// Branch from Here: the window's controller makes it.
+    var onBranch: ((SessionDetails, PromptTurn?) -> Void)?
+    /// A Codex branch being made (codex app-server, here or on the server).
+    @Published var branching = false
+
+    /// Branch from Here: after this turn (nil: the latest).
+    func branch(at turn: PromptTurn? = nil) {
+        onBranch?(self, turn)
+    }
+
+    /// Whether a branch can begin after this turn: it ended, and the log says where.
+    func canBranch(at turn: PromptTurn) -> Bool {
+        canBranch && turn.endedAt != nil && turn.branchPoint != nil
+    }
+
+    /// The prompts a branch after `turn` takes: those on its line, up to it.
+    func prompts(through turn: PromptTurn) -> Int {
+        line(through: turn).count
+    }
+
+    /// Those prompts, the first first: `turn` and the ones it followed (not a rewind's others).
+    func line(through turn: PromptTurn) -> [PromptTurn] {
+        guard let turns = history?.turns else { return [] }
+        let byID = Dictionary(turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var line = [turn]
+        var parent = turn.parent
+        while let id = parent, let earlier = byID[id], line.count < 10_000 {
+            line.append(earlier)
+            parent = earlier.parent
+        }
+        return line.reversed()
+    }
     @Published private(set) var info: WindowInfo
     @Published private(set) var history: SessionHistory?
     /// A read under way, shown: the first, or one that takes a while (a quick
@@ -27,15 +101,28 @@ final class SessionDetails: ObservableObject {
     let didRead = PassthroughSubject<Date, Never>()
     @Published private(set) var place: PlaceResult?
     @Published private(set) var jumping = false
-    @Published private(set) var jumpProblem: String?
+    /// Why a jump, or a file or branch it was asked for, didn't go.
+    @Published var jumpProblem: String?
     /// A prompt to show open, from Token usage ▸ By job: let go of once shown.
     @Published var focus: String?
-    /// Kept above other windows.
-    @Published private(set) var pinned = false
+    /// Kept above other windows: those of every app on its desktop (the pin
+    /// clicked), on every desktop, or only beside its session's own window.
+    @Published private(set) var pinMode: PinMode = .off
+    var pinned: Bool { pinMode != .off }
     /// The window, told when it's pinned or let go.
-    var onPin: ((Bool) -> Void)?
+    var onPin: ((PinMode) -> Void)?
+
+    enum PinMode: Equatable {
+        case off
+        /// Above every app's windows, on the desktop (Space) it's on.
+        case desktop
+        /// To its session's window (Jump to's): above it while it's in front, out of sight otherwise.
+        case toWindow
+        /// Above every window, on every desktop.
+        case everywhere
+    }
     @Published private(set) var now = Date()
-    private var path: String?
+    private(set) var path: String?
     private var modified: Date?
     /// The log as read last: one that grew is read on from there, not from the start.
     private let reading = SessionLogReading()
@@ -124,7 +211,8 @@ final class SessionDetails: ObservableObject {
     }
 
     /// Nil for a key that isn't an agent window's ("agent|server|session").
-    init?(key: String, info: WindowInfo) {
+    /// - Parameter fresh: a new session, begun by the first prompt sent from the window.
+    init?(key: String, info: WindowInfo, fresh: Fresh? = nil) {
         let parts = key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 3, let agent = Agent(rawValue: parts[0]), !parts[2].isEmpty else { return nil }
         self.key = key
@@ -132,7 +220,22 @@ final class SessionDetails: ObservableObject {
         host = parts[1].isEmpty ? nil : parts[1]
         sessionID = parts[2]
         self.info = info
+        self.fresh = fresh
         path = info.path
+    }
+
+    /// A new session's window: Claude Code is given the id to take; Codex
+    /// makes its own, and the window takes it once Codex says it.
+    /// A branch's window, either agent's, takes its id once the agent says it, as a new Codex session's does.
+    static func freshKey(agent: Agent, host: String?, branch: Bool = false) -> String {
+        let short = UUID().uuidString.prefix(8).lowercased()
+        let id = branch ? "branch-" + short : agent == .claude ? UUID().uuidString.lowercased() : "new-" + short
+        return "\(agent.rawValue)|\(host ?? "")|\(id)"
+    }
+
+    /// Its id isn't the agent's yet: a new Codex session's, or a branch's, until its first prompt says it.
+    var stillUnnamed: Bool {
+        sessionID.hasPrefix("new-") || sessionID.hasPrefix("branch-")
     }
 
     /// For the snapshot mode: a history given, nothing read.
@@ -148,11 +251,36 @@ final class SessionDetails: ObservableObject {
     }
 
     var title: String {
-        Self.title(agent: agent, history: history, info: info)
+        if history == nil, let fresh {
+            if let branch = fresh.branchOf {
+                return branch.name ?? "Branch of \(branch.title)"
+            }
+            return pending.map { String(($0.text.split(separator: "\n").first ?? "").prefix(80)) } ?? "New session"
+        }
+        return Self.title(agent: agent, history: history, info: info)
+    }
+
+    /// The folder it works in, whole: where a new session beside it would begin.
+    var folder: String? {
+        history?.cwd ?? fresh?.folder
+    }
+
+    /// Whether it can be branched: a Claude Code or Codex session (not a sub-agent's), read.
+    var canBranch: Bool {
+        guard agent == .claude || agent == .codex, let history, !history.isSubagent, !history.turns.isEmpty else { return false }
+        if case .success? = sendPlan {
+            return true
+        }
+        return false
     }
 
     var facts: String {
-        Self.facts(agent: agent, host: host, history: history, info: info)
+        if history == nil, let fresh {
+            return [agent.clientName, URL(fileURLWithPath: fresh.folder).lastPathComponent, host.map { "on \($0)" },
+                    fresh.branchOf == nil ? "new session" : "branch"]
+                .compactMap { $0 }.joined(separator: " \u{00B7} ")
+        }
+        return Self.facts(agent: agent, host: host, history: history, info: info)
     }
 
     /// The session's name, else its first prompt's first line, else the agent's.
@@ -186,7 +314,7 @@ final class SessionDetails: ObservableObject {
 
     /// The prompt asked last.
     var latestID: String? {
-        history?.turns.max { $0.askedAt < $1.askedAt }?.id
+        shownHistory?.turns.max { $0.askedAt < $1.askedAt }?.id
     }
 
     /// The prompts whose turn reminded you: each job belongs to the last prompt asked before it finished.
@@ -240,6 +368,10 @@ final class SessionDetails: ObservableObject {
     /// Reads the history again: the local log at once (on from where it was
     /// last read, unless `whole`), a server's over SSH.
     func load(whole: Bool = false) {
+        // A new session has no log until its first prompt has gone.
+        if fresh?.started == false {
+            return
+        }
         if whole {
             reading.forget()
             stepsReading.forget()
@@ -320,6 +452,10 @@ final class SessionDetails: ObservableObject {
             if self.history != history {
                 self.history = history
             }
+            // A new session, begun: an agent window like any other now.
+            if fresh != nil {
+                fresh = nil
+            }
             readingSteps.subtract(asked)
             for turn in read {
                 gotSteps(turn.id, turn.steps, ended: turn.ended)
@@ -332,12 +468,19 @@ final class SessionDetails: ObservableObject {
             // Read: connected at once, if Settings asks for it.
             connectIfWanted()
             // The log has the prompt sent from here: it shows as itself now.
-            if let pending, Self.recorded(pending, in: history) {
+            if let pending, Self.recorded(pending, in: history, ended: inFlight == nil && sent != nil) {
                 self.pending = nil
             }
         case .failure(let error):
             readingSteps.subtract(asked)
-            if problem != error.message {
+            if let fresh, history == nil {
+                // A new session's log isn't there until the agent has begun it. Its
+                // first prompt failed with none: the next prompt begins it.
+                if fresh.failed {
+                    self.fresh?.started = false
+                    self.fresh?.failed = false
+                }
+            } else if problem != error.message {
                 problem = error.message
             }
         }
@@ -369,11 +512,14 @@ final class SessionDetails: ObservableObject {
 
     private func readSteps(_ id: String) {
         guard agent != .copilot, !readingSteps.contains(id), !settledSteps.contains(id),
-              let turn = history?.turns.first(where: { $0.id == id })
+              let shown = shownHistory, let turn = shown.turns.first(where: { $0.id == id })
         else { return }
         readingSteps.insert(id)
         let ended = turn.endedAt != nil
-        let (agent, host, path, sessionID, cwd, reading) = (self.agent, self.host, self.path, self.sessionID, history?.cwd, stepsReading)
+        // A branch's history before its own log has it: the steps from the session's log.
+        let branch = history == nil ? fresh?.branchOf : nil
+        let (agent, host, cwd, reading) = (self.agent, self.host, shown.cwd, stepsReading)
+        let (path, sessionID) = branch.map { ($0.earlierLog, $0.sessionID) } ?? (self.path, self.sessionID)
         Task.detached(priority: .userInitiated) { [weak self] in
             let read = Self.turnSteps(agent: agent, host: host, path: path, sessionID: sessionID, turn: turn, cwd: cwd, reading: reading)
             await self?.gotSteps(id, read, ended: ended)
@@ -425,6 +571,10 @@ final class SessionDetails: ObservableObject {
         let inSight = isInSight()
         if sending != nil, host == nil || ticks % (inSight ? 2 : 6) == 0 {
             checkSending()
+        }
+        // A new session begun: read until its log shows (a server's every other look).
+        if fresh?.started == true, history == nil, host == nil || ticks % 2 == 0 {
+            load()
         }
         // A prompt waiting (for a session at work elsewhere, say): sent once it's
         // free, in sight or not.
@@ -509,13 +659,26 @@ final class SessionDetails: ObservableObject {
     }
 
     /// Pinned or let go with the other tabs of its window.
-    func showPinned(_ value: Bool) {
-        pinned = value
+    func showPinned(_ mode: PinMode) {
+        pinMode = mode
     }
 
+    /// The pin clicked: above all windows on its desktop, or let go.
     func togglePin() {
-        pinned.toggle()
-        onPin?(pinned)
+        pin(pinned ? .off : .desktop)
+    }
+
+    func pin(_ mode: PinMode) {
+        pinMode = mode
+        onPin?(mode)
+    }
+
+    /// The app its session's window is in, for the pin's words ("VS Code").
+    var pinnedApp: String? {
+        if case .found(let place)? = place {
+            return place.appName
+        }
+        return nil
     }
 
     func jump() {
@@ -525,6 +688,37 @@ final class SessionDetails: ObservableObject {
         Task {
             jumpProblem = await Jumper.go(place)
             jumping = false
+        }
+    }
+
+    /// Opens a file an answer names, at its line, where the session runs (see FileOpener).
+    func openFile(_ target: String) {
+        guard let mention = FileMention.parse(target) else { return }
+        let found: SessionPlace? = if case .found(let place) = place { place } else { nil }
+        let host = self.host
+        var folders: [String] = []
+        for folder in [history?.cwd].compactMap({ $0 }) + (history?.folders ?? []) where !folders.contains(folder) {
+            folders.append(folder)
+        }
+        if folders.isEmpty, let project = info.project {
+            folders = ["/" + project]
+        }
+        jumpProblem = nil
+        Task {
+            let way = await Task.detached(priority: .userInitiated) {
+                FileOpener.way(mention, folders: folders, host: host, place: found)
+            }.value
+            switch way {
+            case .success(let way):
+                Diagnostics.log("open file from \(key): \(FileOpener.describe(way))")
+                jumpProblem = await FileOpener.open(way)
+                if let problem = jumpProblem {
+                    Diagnostics.log("open file: \(problem)")
+                }
+            case .failure(let problem):
+                Diagnostics.log("open file from \(key): \(problem.message)")
+                jumpProblem = problem.message
+            }
         }
     }
 
@@ -544,12 +738,33 @@ final class SessionDetails: ObservableObject {
 
     /// The session as it would be resumed, as it is.
     func sessionRequest(_ prompt: String) -> PromptSender.Request? {
-        history.map { PromptSender.Request(history: $0, host: host, prompt: prompt) }
+        if let history {
+            return PromptSender.Request(history: history, host: host, prompt: prompt)
+        }
+        guard let fresh else { return nil }
+        if let branch = fresh.branchOf {
+            // As the session's own box would send, to a branch of it: forked by the
+            // first prompt, then the branch's own.
+            var request = branch.request
+            request.prompt = prompt
+            request.attachments = []
+            request.isNew = false
+            request.fork = !fresh.started
+            request.forkAt = fresh.started ? nil : branch.at
+            request.name = fresh.started ? nil : branch.name
+            request.sessionID = fresh.started ? sessionID : branch.sessionID
+            return request
+        }
+        var request = PromptSender.Request(agent: agent, sessionID: sessionID, host: host, folder: fresh.folder, prompt: prompt,
+                                           permissionMode: fresh.mode)
+        request.isNew = !fresh.started
+        return request
     }
 
     /// Reads what @ and / offer, here or on the server.
-    func loadSuggestions() {
-        guard composing.suggestionsRead.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+    /// - Parameter again: even if they were read in the last five minutes (a read that found no files, say).
+    func loadSuggestions(again: Bool = false) {
+        guard again || composing.suggestionsRead.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
         composing.suggestionsRead = Date()
         let (agent, host, folder) = (self.agent, self.host, sessionRequest("\u{2026}")?.folder)
         Task.detached(priority: .utility) { [weak self] in
@@ -602,13 +817,56 @@ final class SessionDetails: ObservableObject {
     }
 
     /// Whether a prompt can go at once: nothing under way from here, and the session free.
-    private var free: Bool {
+    var free: Bool {
         guard case .success? = sendPlan, !starting, inFlight == nil else { return false }
         if SessionKeeper.shared.isKept(key) {
             // Kept open here: it takes a prompt whenever it's not on one.
             return SessionKeeper.shared.phases[key] == .ready
         }
         return !isWorking() && history?.openElsewhere == nil
+    }
+
+    /// A prompt sent from here stopped (Stop, Send Now): the app is told, so the
+    /// session doesn't count as at work for the turn that was stopped.
+    var onStopped: (() -> Void)?
+
+    /// Whether a prompt waiting can go now (Send Now): what's under way is a
+    /// prompt sent from here (it can be stopped), or Codex kept open here at work
+    /// (it takes it into the answer).
+    var canSendNow: Bool {
+        guard !stopping else { return false }
+        return inFlight != nil || SessionKeeper.shared.isKept(key) && SessionKeeper.shared.phases[key] == .working
+    }
+
+    /// Send Now: the prompt waiting goes at once. Codex kept open here takes it
+    /// into the answer under way, as steering does in Codex; else what's under way
+    /// stops, as Stop does (the others waiting stay), and this goes first.
+    func sendNow(_ id: UUID) {
+        guard canSendNow, let index = queued.firstIndex(where: { $0.id == id }), !queued[index].joining else { return }
+        let kept = SessionKeeper.shared.isKept(key)
+        let waiting = queued[index]
+        if agent == .codex, kept, SessionKeeper.shared.phases[key] == .working,
+           host == nil || waiting.files.allSatisfy({ PromptSender.isImage($0.path) }) {
+            queued[index].joining = true
+            Diagnostics.log("send now: into the answer under way in \(key)")
+            join(queued[index])
+            return
+        }
+        queued.remove(at: index)
+        queued.insert(waiting, at: 0)
+        stopping = true
+        Diagnostics.log("send now: stopping what's under way in \(key), then sending the prompt chosen")
+        if kept {
+            SessionKeeper.shared.interrupt(key)
+        } else if let started = sending {
+            onStopped?()
+            Task.detached(priority: .userInitiated) { PromptSender.stop(started) }
+            // Its end told at once, not at the window's next look.
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                self?.checkSending()
+            }
+        }
     }
 
     /// Whether what's sent now waits its turn: a prompt is under way (from
@@ -744,13 +1002,33 @@ final class SessionDetails: ObservableObject {
             }
             return
         }
-        dispatch(request, typed: typed, files: files, attached: shown, fromBox: true, onSent: onSent)
+        dispatch(request, typed: typed, files: files, attached: shown, from: SendOrigin(box: true, onSent: onSent))
+    }
+
+    /// Where a prompt came from, and who's told how it went.
+    struct SendOrigin {
+        /// Typed in the box: the box empties once it's gone. Else (a prompt that
+        /// waited its turn) words that can't go come back to the box.
+        var box = false
+        var onSent: (() -> Void)?
     }
 
     /// Sends it now: into the session kept open here, or on its own.
-    private func dispatch(
-        _ request: PromptSender.Request, typed: String, files: [URL], attached shown: String?, fromBox: Bool, onSent: (() -> Void)?
-    ) {
+    private func dispatch(_ request: PromptSender.Request, typed: String, files: [URL], attached shown: String?, from origin: SendOrigin) {
+        // Queued while a new session began: to the session as it is now (its id, begun).
+        var request = request
+        if history == nil, let fresh {
+            if let branch = fresh.branchOf {
+                request.isNew = false
+                request.fork = !fresh.started
+                request.forkAt = fresh.started ? nil : branch.at
+                request.name = fresh.started ? nil : branch.name
+                request.sessionID = fresh.started ? sessionID : branch.sessionID
+            } else {
+                request.sessionID = sessionID
+                request.isNew = !fresh.started
+            }
+        }
         // Into a session kept open here, images go with the prompt itself; any
         // other file (and, sent on its own, any file) is named for the agent to
         // open where it runs: copied to the server first, for one there.
@@ -764,7 +1042,7 @@ final class SessionDetails: ObservableObject {
         if kept, request.host == nil || named.isEmpty {
             var sending = request
             sending.attachments = paths
-            return sendKept(sending, images: images, prompt: typed, attached: shown, fromBox: fromBox, onSent: onSent)
+            return sendKept(sending, images: images, prompt: typed, attached: shown, from: origin)
         }
         starting = true
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -775,64 +1053,109 @@ final class SessionDetails: ObservableObject {
                 case .success(let copied):
                     sending.attachments = copied
                 case .failure(let problem):
-                    await self?.didStart(.failure(problem), prompt: typed, attached: nil, fromBox: fromBox, onSent: nil)
+                    await self?.didStart(.failure(problem), prompt: typed, attached: nil, from: origin)
                     return
                 }
             }
             if kept {
-                await self?.sendKept(sending, images: images, prompt: typed, attached: shown, fromBox: fromBox, onSent: onSent)
+                await self?.sendKept(sending, images: images, prompt: typed, attached: shown, from: origin)
             } else {
                 let result = PromptSender.start(sending)
-                await self?.didStart(result, prompt: typed, attached: shown, fromBox: fromBox, onSent: onSent)
+                await self?.didStart(result, prompt: typed, attached: shown, from: origin)
             }
         }
     }
 
     /// Into the session kept open here, as if typed there.
-    private func sendKept(
-        _ request: PromptSender.Request, images: [URL], prompt: String, attached: String?, fromBox: Bool, onSent: (() -> Void)?
-    ) {
+    private func sendKept(_ request: PromptSender.Request, images: [URL], prompt: String, attached: String?, from origin: SendOrigin) {
         starting = false
         switch SessionKeeper.shared.send(key, request, images: images) {
         case .success:
             keptSince = Date()
-            if fromBox {
+            if origin.box {
                 draft = ""
                 composing.files = []
             }
-            onSent?()
+            origin.onSent?()
             pending = PendingPrompt(text: prompt, at: Date(), attached: attached)
             Diagnostics.log("sent a prompt into \(key), kept open here")
         case .failure(let problem):
-            sent = .notSent(problem.message)
-            if !fromBox {
-                giveBack(prompt)
-            }
+            notSent(problem.message, prompt: prompt, from: origin)
         }
     }
 
-    private func didStart(
+    /// It couldn't go: said here; a prompt that waited its turn comes back to the box.
+    private func notSent(_ problem: String, prompt: String, from origin: SendOrigin) {
+        sent = .notSent(problem)
+        if !origin.box {
+            giveBack(prompt)
+        }
+    }
+
+    /// A send began (or didn't); the self-test calls it as if one had.
+    func didStart(
         _ result: Result<PromptSender.Started, ReadError>, prompt: String, attached: String?, fromBox: Bool, onSent: (() -> Void)?
     ) {
+        didStart(result, prompt: prompt, attached: attached, from: SendOrigin(box: fromBox, onSent: onSent))
+    }
+
+    private func didStart(_ result: Result<PromptSender.Started, ReadError>, prompt: String, attached: String?, from origin: SendOrigin) {
         starting = false
         switch result {
         case .success(let started):
             sending = started
-            if fromBox {
+            if fresh != nil, history == nil {
+                fresh?.started = true
+                fresh?.failed = false
+                if stillUnnamed {
+                    learnSession(started)
+                }
+            }
+            if origin.box {
                 draft = ""
                 composing.files = []
             }
-            onSent?()
+            origin.onSent?()
             // Shown at once where it goes, as the latest prompt, until the log has it.
             pending = PendingPrompt(text: prompt, at: started.at, attached: attached)
             Diagnostics.log("sent a prompt to \(key), pid \(started.pid), its output in \(started.log)")
         case .failure(let problem):
-            sent = .notSent(problem.message)
             Diagnostics.log("couldn't send a prompt to \(key): \(problem.message)")
-            if !fromBox {
-                giveBack(prompt)
+            notSent(problem.message, prompt: prompt, from: origin)
+        }
+    }
+
+    /// A new Codex session, or a branch: its id, as the agent says it in its
+    /// output's first lines, becomes the window's.
+    private func learnSession(_ started: PromptSender.Started) {
+        let wait: UInt64 = started.host == nil ? 500_000_000 : 2_000_000_000
+        Task { [weak self] in
+            for _ in 0..<(started.host == nil ? 120 : 60) {
+                try? await Task.sleep(nanoseconds: wait)
+                guard let self, self.stillUnnamed else { return }
+                let ended = self.sending != started
+                if let named = await Task.detached(priority: .utility, operation: { PromptSender.newSession(started) }).value {
+                    self.adopt(named)
+                    return
+                }
+                if ended {
+                    return
+                }
             }
         }
+    }
+
+    /// The window becomes the session the agent made (a new one, or a branch).
+    private func adopt(_ thread: String) {
+        guard sessionID != thread else { return }
+        let old = key
+        sessionID = thread
+        key = "\(agent.rawValue)|\(host ?? "")|\(thread)"
+        followKept()
+        Diagnostics.log("the new session \(old) is \(key)")
+        onAdopt?(old, key)
+        objectWillChange.send()
+        load()
     }
 
     /// The next prompt waiting, once nothing's under way.
@@ -840,7 +1163,7 @@ final class SessionDetails: ObservableObject {
         guard let next = queued.first, !next.joining, free else { return }
         queued.removeFirst()
         Diagnostics.log("sending the next queued prompt to \(key)")
-        dispatch(next.request, typed: next.typed, files: next.files, attached: next.attached, fromBox: false, onSent: nil)
+        dispatch(next.request, typed: next.typed, files: next.files, attached: next.attached, from: SendOrigin())
     }
 
     /// Codex kept open here: added to the answer under way, as typing while
@@ -896,6 +1219,7 @@ final class SessionDetails: ObservableObject {
         }
         guard let started = sending, !stopping else { return }
         stopping = true
+        onStopped?()
         Task.detached(priority: .userInitiated) { PromptSender.stop(started) }
     }
 
@@ -917,6 +1241,9 @@ final class SessionDetails: ObservableObject {
         case .failed(let why):
             sent = .failed(stopping ? "Stopped." : CodexWriter.plain(why))
             Diagnostics.log("the prompt sent to \(key) ended: \(stopping ? "stopped" : why)")
+            if fresh != nil, history == nil {
+                fresh?.failed = true
+            }
             // Never reached the session: its text goes back in the box.
             if let pending, history.map({ !Self.recorded(pending, in: $0) }) ?? true {
                 if draft.isEmpty {
@@ -955,15 +1282,25 @@ final class SessionDetails: ObservableObject {
 
     /// Whether the session's log has the prompt sent from here: the same words,
     /// asked after it went (give or take a server's clock).
-    static func recorded(_ pending: PendingPrompt, in history: SessionHistory) -> Bool {
+    /// - Parameter ended: the prompt's turn is over (as Agent Buddy saw it end): a
+    ///   prompt asked since it was sent, and ended, is it, whatever its words (a
+    ///   context sent with it can change how the log has them).
+    static func recorded(_ pending: PendingPrompt, in history: SessionHistory, ended: Bool = false) -> Bool {
         func words(_ text: String) -> String {
             text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
         let sent = words(pending.text)
+        let start = String(sent.prefix(200))
         return history.turns.contains { turn in
             guard turn.askedAt >= pending.at.addingTimeInterval(-600) else { return false }
             let logged = words(turn.text)
-            return logged == sent || logged.hasPrefix(String(sent.prefix(300))) || sent.hasPrefix(String(logged.prefix(300)))
+            if logged == sent || logged.hasPrefix(String(sent.prefix(300))) || sent.hasPrefix(String(logged.prefix(300))) {
+                return true
+            }
+            if !start.isEmpty, logged.contains(start) {
+                return true
+            }
+            return ended && turn.endedAt != nil && turn.askedAt >= pending.at.addingTimeInterval(-60)
         }
     }
 }
@@ -1011,8 +1348,9 @@ final class SessionDetailsController {
     /// Frosted, the window is clear behind the glass, its title bar part of it.
     static func frost(_ window: NSWindow, _ frosted: Bool) {
         window.isOpaque = !frosted
-        window.backgroundColor = frosted ? .clear : .windowBackgroundColor
-        window.titlebarAppearsTransparent = frosted
+        window.backgroundColor = frosted ? .clear : Theme.pageColor
+        // The title bar part of the page (or the glass), as Typeless's windows are.
+        window.titlebarAppearsTransparent = true
         if frosted {
             window.styleMask.insert(.fullSizeContentView)
         } else {
@@ -1027,8 +1365,155 @@ final class SessionDetailsController {
     var onLearned: ((String, SessionHistory) -> Void)?
     /// Whether an agent window's agent is at work now: no prompt is sent then.
     var isWorking: ((String) -> Bool)?
+    /// The New Session window, asked for from an agent window: its agent, server and folder preselected.
+    var chooseNewSession: ((Agent?, String?, String?) -> Void)?
+    /// A prompt sent from a window was stopped there: its session isn't at work for that turn.
+    var stoppedHere: ((String) -> Void)?
 
-    func show(key: String, info: WindowInfo, focus: String? = nil) {
+    /// A branch of the session in `details`' window: a window whose first prompt
+    /// forks the session (its history so far copied) and goes to the copy, as
+    /// that window's box would send it; the session itself stays as it was. Its key.
+    /// - Parameter turn: the turn it's to begin after (Branch from Here); nil, the latest.
+    ///   A Codex branch is made at once (codex app-server's thread/fork), and its
+    ///   window opens on it; a Claude Code one by the first prompt sent from its window.
+    @discardableResult
+    func showBranch(of details: SessionDetails, at turn: PromptTurn? = nil, name: String? = nil, forkingCodex: Bool = true) -> String? {
+        guard details.canBranch, let history = details.history, let request = details.sendRequest("\u{2026}"), let folder = details.folder
+        else { return nil }
+        let latest = history.turns.max { $0.askedAt < $1.askedAt }
+        let earlier = turn.flatMap { $0.id == latest?.id ? nil : $0 }
+        if let earlier, !details.canBranch(at: earlier) {
+            details.jumpProblem = Self.unbranchable
+            return nil
+        }
+        let line = (earlier ?? latest).map(details.line(through:)) ?? history.turns
+        let name = name.map(PromptSender.branchName).flatMap { $0.isEmpty ? nil : $0 }
+        if details.agent == .codex, forkingCodex {
+            forkCodex(details, history: history, through: earlier, name: name, folder: folder)
+            return nil
+        }
+        var shown = history
+        shown.turns = line
+        let branch = SessionDetails.Branch(sessionID: history.sessionID, title: details.title, prompts: line.count, request: request,
+                                           at: earlier?.branchPoint, name: name, earlier: shown,
+                                           earlierLog: details.path ?? history.logPath)
+        let key = SessionDetails.freshKey(agent: details.agent, host: details.host, branch: true)
+        show(key: key, info: WindowInfo(title: nil, project: details.info.project, path: nil, finished: []),
+             fresh: SessionDetails.Fresh(folder: folder, mode: request.permissionMode, branchOf: branch))
+        return key
+    }
+
+    /// A Codex branch, made now (here or on the server); its window then opens on
+    /// it, its history the thread's up to where it branched. Codex that can't (an
+    /// older one): for the latest turn, a window whose first prompt branches instead.
+    private func forkCodex(_ details: SessionDetails, history: SessionHistory, through turn: PromptTurn?, name: String?, folder: String) {
+        guard !details.branching else { return }
+        details.branching = true
+        details.jumpProblem = nil
+        let (thread, host, point, title) = (history.sessionID, details.host, turn?.branchPoint, details.title)
+        Task { [weak self, weak details] in
+            let made = await Task.detached(priority: .userInitiated) {
+                PromptSender.forkCodex(thread: thread, through: point, name: name, host: host, folder: folder)
+            }.value
+            guard let self, let details else { return }
+            details.branching = false
+            switch made {
+            case .success(let id):
+                Diagnostics.log("branched codex \(thread) \(point.map { "after turn \($0)" } ?? "whole") as \(id)\(host.map { " on \($0)" } ?? "")")
+                let key = "codex|\(host ?? "")|\(id)"
+                self.show(key: key, info: WindowInfo(title: name ?? "Branch of \(title)", project: details.info.project, path: nil, finished: []))
+                self.windows[key]?.details.composing.options = details.composing.options
+            case .failure(let problem):
+                Diagnostics.log("couldn't branch codex \(thread): \(problem.message)")
+                if turn == nil {
+                    self.showBranch(of: details, name: name, forkingCodex: false)
+                } else {
+                    details.jumpProblem = "No branch: \(problem.message)"
+                }
+            }
+        }
+    }
+
+    static let unbranchable = "That prompt can't be branched from: it hasn't ended, or its log doesn't say where."
+
+    /// Branch from Here (or Branch This Session): the branch's name asked for, in a
+    /// sheet on the session's window, then the branch made.
+    func askBranchName(of details: SessionDetails, at turn: PromptTurn? = nil) {
+        guard details.canBranch, let history = details.history else { return }
+        let latest = history.turns.max { $0.askedAt < $1.askedAt }
+        if let turn, turn.id != latest?.id, !details.canBranch(at: turn) {
+            details.jumpProblem = Self.unbranchable
+            return
+        }
+        guard let through = turn ?? latest else { return }
+        let alert = NSAlert()
+        alert.messageText = "Name the Branch"
+        alert.informativeText = Self.branchNote(details: details, through: through, latest: through.id == latest?.id)
+        alert.addButton(withTitle: "Branch")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(string: Self.suggestedName(for: details.title))
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        field.placeholderString = "Branch of \(details.title)"
+        field.lineBreakMode = .byTruncatingTail
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        let made: (NSApplication.ModalResponse) -> Void = { [weak self, weak details] response in
+            guard response == .alertFirstButtonReturn, let self, let details else { return }
+            self.showBranch(of: details, at: turn, name: field.stringValue)
+        }
+        if let window = windows[details.key]?.window, window.isVisible {
+            alert.beginSheetModal(for: window, completionHandler: made)
+            // The name chosen, to type over.
+            DispatchQueue.main.async { field.selectText(nil) }
+        } else {
+            made(alert.runModal())
+        }
+    }
+
+    /// "Branch of Plan the migration", short enough for the title bar.
+    static func suggestedName(for title: String) -> String {
+        let short = title.count > 60 ? String(title.prefix(59)) + "\u{2026}" : title
+        return "Branch of \(short)"
+    }
+
+    /// What the branch takes, and what it leaves as it is.
+    static func branchNote(details: SessionDetails, through turn: PromptTurn, latest: Bool) -> String {
+        let count = details.prompts(through: turn)
+        let first = String((turn.text.split(separator: "\n").first ?? "").prefix(70))
+        let taken: String
+        if count == 1 {
+            taken = latest ? "Its prompt so far goes with it." : "Its first prompt, \u{201C}\(first)\u{201D}, goes with it."
+        } else {
+            taken = latest ? "Its \(count) prompts so far go with it." : "Its first \(count) prompts, through \u{201C}\(first)\u{201D}, go with it."
+        }
+        return taken + " What you send next goes to the branch alone; the session it comes from stays as it is."
+    }
+
+    /// A window for a new session in `folder`, begun by the first prompt sent from it. Its key.
+    /// - Parameter like: the agent window it's opened from: the same agent's session
+    ///   begins as that one's box would send (how it may act, the model, effort, fast mode).
+    @discardableResult
+    func showNew(agent: Agent, host: String?, folder: String, like: SessionDetails? = nil) -> String {
+        let fresh = SessionDetails.Fresh(folder: folder, mode: agent == .claude && host == nil ? WorkFolders.claudeDefaultMode() : nil)
+        let key = SessionDetails.freshKey(agent: agent, host: host)
+        show(key: key, info: WindowInfo(title: nil, project: nil, path: nil, finished: []), fresh: fresh)
+        if let like, like.agent == agent, let chosen = like.sendRequest("\u{2026}"), let made = windows[key]?.details {
+            made.composing.options = PromptSender.Options(model: chosen.model, effort: chosen.effort, fast: chosen.fast, mode: chosen.mode)
+        }
+        return key
+    }
+
+    /// A new session in `folder`, begun with `prompt` as its window's box would
+    /// send it (a project's box): its agent window opens, sending. If it can't go
+    /// at once, it waits in the box.
+    func startNew(agent: Agent, host: String?, folder: String, prompt: String) {
+        let key = showNew(agent: agent, host: host, folder: folder)
+        guard let details = windows[key]?.details else { return }
+        details.draft = prompt
+        details.send()
+    }
+
+    func show(key: String, info: WindowInfo, focus: String? = nil, fresh: SessionDetails.Fresh? = nil) {
         if let open = windows[key] {
             open.details.update(info: info)
             open.details.focus = focus ?? open.details.focus
@@ -1036,7 +1521,7 @@ final class SessionDetailsController {
             present(open.window)
             return
         }
-        guard let details = SessionDetails(key: key, info: info) else { return }
+        guard let details = SessionDetails(key: key, info: info, fresh: fresh) else { return }
         details.focus = focus
         weak var made: NSWindow?
         details.onLearned = { [weak self, weak details] key, history in
@@ -1047,7 +1532,14 @@ final class SessionDetailsController {
             }
             self?.onLearned?(key, history)
         }
-        details.isWorking = { [weak self] in self?.isWorking?(key) ?? false }
+        details.isWorking = { [weak self, weak details] in self?.isWorking?(details?.key ?? key) ?? false }
+        details.onAdopt = { [weak self] old, new in self?.rekey(old, new) }
+        details.onBranch = { [weak self] from, turn in self?.askBranchName(of: from, at: turn) }
+        details.onStopped = { [weak self, weak details] in
+            if let key = details?.key {
+                self?.stoppedHere?(key)
+            }
+        }
         details.connects = { [weak self] in self?.connectOnOpen ?? false }
         let host = NSHostingController(rootView: SessionDetailsView(details: details).displayStyled())
         // The window's sizes are its own (below): SwiftUI needn't work out the
@@ -1074,18 +1566,18 @@ final class SessionDetailsController {
         }
         if tabs.openAsTabs, let front {
             front.addTabbedWindow(window, ordered: .above)
-            if front.level == .floating {
-                Self.pin(window, true)
-                details.showPinned(true)
+            if let mode = windows.values.first(where: { $0.window === front })?.details.pinMode, mode != .off {
+                Self.pin(window, mode, details: details)
+                details.showPinned(mode)
             }
         } else if let last = windows.values.map(\.window).last {
             window.setFrameTopLeftPoint(NSPoint(x: last.frame.minX + 24, y: last.frame.maxY - 24))
         } else {
             window.center()
         }
-        details.onPin = { [weak self, weak window] pinned in
+        details.onPin = { [weak self, weak window] mode in
             if let window {
-                self?.pinTabs(of: window, pinned)
+                self?.pinTabs(of: window, mode)
             }
         }
         // The pin sits in the title bar, after the close, minimize and zoom buttons.
@@ -1102,6 +1594,19 @@ final class SessionDetailsController {
         style.view = styleView
         style.layoutAttribute = .right
         window.addTitlebarAccessoryViewController(style)
+        // ✎: a new session, in this window's folder or another.
+        let compose = NSTitlebarAccessoryViewController()
+        let composeView = NSHostingView(rootView: NewSessionButton(details: details, here: { [weak self, weak details] agent, host, folder in
+            self?.showNew(agent: agent, host: host, folder: folder, like: details)
+        }, elsewhere: { [weak self, weak details] in
+            self?.chooseNewSession?(details?.agent, details?.host, details?.folder)
+        }, branch: { [weak details] in
+            details?.branch()
+        }))
+        composeView.frame = NSRect(x: 0, y: 0, width: 30, height: 28)
+        compose.view = composeView
+        compose.layoutAttribute = .right
+        window.addTitlebarAccessoryViewController(compose)
         // Tabs: merge the agent windows into one, or take this one out.
         let tabMenu = WindowTabsMenu(window: window, tabs: tabs, controller: self)
         tabMenus[key] = tabMenu
@@ -1150,8 +1655,10 @@ final class SessionDetailsController {
         })
         closing.append(NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak details] _ in
             Task { @MainActor in
+                // Its key now: a new session's may have changed since it opened.
+                let key = details?.key ?? key
                 if let watch = self?.sightWatch.removeValue(forKey: key) {
                     NotificationCenter.default.removeObserver(watch)
                 }
@@ -1172,6 +1679,20 @@ final class SessionDetailsController {
         SessionKeeper.shared.windowOpened(key)
         details.start()
         present(window)
+    }
+
+    /// The agent window `window` is, if it is one.
+    func details(of window: NSWindow?) -> SessionDetails? {
+        windows.values.first { $0.window === window }?.details
+    }
+
+    /// A new session's window took the id its agent gave the session.
+    private func rekey(_ old: String, _ new: String) {
+        guard old != new, let open = windows.removeValue(forKey: old) else { return }
+        windows[new] = open
+        tabMenus[new] = tabMenus.removeValue(forKey: old)
+        sightWatch[new] = sightWatch.removeValue(forKey: old)
+        SessionKeeper.shared.windowOpened(new)
     }
 
     /// An agent window's agent and session: ("Claude Code", "Fix the login page on gpu").
@@ -1222,25 +1743,45 @@ final class SessionDetailsController {
             window.addTabbedWindow(other, ordered: .above)
         }
         window.makeKeyAndOrderFront(nil)
-        pinTabs(of: window, window.level == .floating)
+        pinTabs(of: window, windows.values.first { $0.window === window }?.details.pinMode ?? .off)
     }
 
     /// A pinned tab pins its whole window (its tabs share it), and letting go lets go of it all.
-    func pinTabs(of window: NSWindow, _ pinned: Bool) {
+    func pinTabs(of window: NSWindow, _ mode: SessionDetails.PinMode) {
+        // Hidden, its tabs are apart: together again first.
+        WindowPins.shared.reveal(window)
+        let front = windows.values.first { $0.window === window }?.details
         for tab in window.tabbedWindows ?? [window] {
-            Self.pin(tab, pinned)
-            windows.values.first { $0.window === tab }?.details.showPinned(pinned)
+            let details = windows.values.first { $0.window === tab }?.details
+            // Each tab goes with its own session's window (the one in front decides for them all).
+            if let target = details ?? front {
+                Self.pin(tab, mode, details: target)
+            }
+            details?.showPinned(mode)
         }
     }
 
-    /// Pinned, a window floats above other apps' windows, on every Space and
-    /// beside full-screen apps; let go, it's an ordinary window again.
-    static func pin(_ window: NSWindow, _ pinned: Bool) {
-        window.level = pinned ? .floating : .normal
-        if pinned {
+    /// Pinned on its desktop, it floats above every app's windows there (Spotify's
+    /// too), staying on that desktop; on every desktop, it's on each, and beside
+    /// full-screen apps; to its session's window, it shows above that window and
+    /// only beside it (WindowPins); let go, it's an ordinary window again.
+    static func pin(_ window: NSWindow, _ mode: SessionDetails.PinMode, details: SessionDetails) {
+        switch mode {
+        case .desktop:
+            WindowPins.shared.unpin(window)
+            window.level = .floating
+            window.collectionBehavior.subtract([.canJoinAllSpaces, .fullScreenAuxiliary])
+            window.collectionBehavior.insert(.moveToActiveSpace)
+        case .toWindow:
+            WindowPins.shared.pin(window, for: details)
+        case .everywhere:
+            WindowPins.shared.unpin(window)
+            window.level = .floating
             window.collectionBehavior.remove(.moveToActiveSpace)
             window.collectionBehavior.formUnion([.canJoinAllSpaces, .fullScreenAuxiliary])
-        } else {
+        case .off:
+            WindowPins.shared.unpin(window)
+            window.level = .normal
             window.collectionBehavior.subtract([.canJoinAllSpaces, .fullScreenAuxiliary])
             window.collectionBehavior.insert(.moveToActiveSpace)
         }
@@ -1312,6 +1853,7 @@ struct SessionDetailsView: View {
             let room = WindowRoom(short: space.size.height < WindowRoom.shortBelow, narrow: space.size.width < WindowRoom.narrowBelow)
             whole(room)
                 .environment(\.windowRoom, room)
+                .environment(\.openFile, { target in details.openFile(target) })
         }
         .frame(minWidth: WindowRoom.minimum.width, minHeight: WindowRoom.minimum.height)
         .background {
@@ -1327,27 +1869,26 @@ struct SessionDetailsView: View {
             header(room)
                 .padding(.horizontal, room.narrow ? 12 : 16)
                 .padding(.vertical, room.short ? 8 : 14)
-            Divider()
             if search.shown {
-                HistorySearchBar(search: search, rows: { details.history?.rows ?? [] })
+                HistorySearchBar(search: search, rows: { details.shownHistory?.rows ?? [] })
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                Divider()
+                    .padding(.bottom, 8)
             }
-            content
+            // The history as a list of cards on the page, one a prompt, as Typeless lists its own.
+            content(room)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // @ and /'s choices, at the foot of the history, just above the message box.
                 .overlay(alignment: .bottom) {
                     SuggestionOverlay(suggestions: details.composing.suggestions)
+                        .padding(.horizontal, room.narrow ? 8 : 10)
                 }
-            Divider()
             PromptComposer(details: details)
-                .padding(.horizontal, room.narrow ? 10 : 14)
+                .padding(.horizontal, room.narrow ? 8 : 10)
                 .padding(.top, room.short ? 6 : 10)
-                .padding(.bottom, room.short ? 6 : 9)
-            Divider()
+                .padding(.bottom, room.short ? 4 : 6)
             footer(room)
                 .padding(.horizontal, room.narrow ? 12 : 16)
-                .padding(.vertical, room.short ? 5 : 8)
+                .padding(.bottom, room.short ? 5 : 8)
         }
     }
 
@@ -1373,8 +1914,8 @@ struct SessionDetailsView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
-        if let history = details.history, !history.turns.isEmpty {
+    private func content(_ room: WindowRoom) -> some View {
+        if let history = details.shownHistory, !history.turns.isEmpty {
             let rows = history.rows
             let reminded = details.remindedTurns
             let latest = details.latestID
@@ -1404,16 +1945,24 @@ struct SessionDetailsView: View {
                                 },
                                 showWhole: { whole.insert(row.id) },
                                 searched: found.contains(row.id) ? search.query : "", currentMatch: row.id == currentMatch,
-                                reveal: row.id == currentMatch ? search.moves : 0)
+                                reveal: row.id == currentMatch ? search.moves : 0,
+                                branch: details.canBranch(at: row.turn) && !details.branching ? { details.branch(at: row.turn) } : nil)
                             .equatable()
                             .id(row.id)
+                        }
+                        // A branch's history before its own log has it: where the branch begins.
+                        if details.history == nil, let fresh = details.fresh, let branch = fresh.branchOf {
+                            BranchStartRow(details: details, fresh: fresh, branch: branch)
                         }
                         if let pending = details.pending {
                             PendingPromptRow(pending: pending, client: details.agent.clientName, now: details.now, lineAbove: !rows.isEmpty)
                                 .id(PendingPromptRow.id)
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.leading, room.narrow ? 4 : 6)
+                    .padding(.trailing, room.narrow ? 8 : 12)
+                    .padding(.vertical, 4)
+                    .background(OverlayScroller())
                 }
                 .onAppear { reveal(rows, proxy) }
                 .onChange(of: details.pending) { pending in
@@ -1440,6 +1989,8 @@ struct SessionDetailsView: View {
                     }
                 }
             }
+        } else if let fresh = details.fresh {
+            FreshSessionView(details: details, fresh: fresh)
         } else {
             VStack(spacing: 10) {
                 Spacer()
@@ -1575,8 +2126,9 @@ struct SessionControls: View {
 
     var body: some View {
         let phase = keeper.phases[details.key]
+        // A new session can be opened here once it has begun.
         let keeps: Bool = {
-            if case .success? = details.sendPlan { return true }
+            if details.fresh == nil, case .success? = details.sendPlan { return true }
             return false
         }()
         VStack(alignment: .trailing, spacing: 4) {
@@ -1624,6 +2176,17 @@ struct SessionControls: View {
 
     @ViewBuilder
     private var jumpBox: some View {
+        if details.fresh != nil {
+            box("Jump to", "arrow.up.forward.app") {}
+                .disabled(true)
+                .help("A new session: nothing to jump to until it has begun")
+        } else {
+            placeBox
+        }
+    }
+
+    @ViewBuilder
+    private var placeBox: some View {
         switch details.place {
         case .found(let place)?:
             Button {
@@ -1639,8 +2202,7 @@ struct SessionControls: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(room.short ? .small : .regular)
+            .buttonStyle(PrimaryButton(small: room.short))
             .disabled(details.jumping)
             .keyboardShortcut("j", modifiers: .command)
             .help(place.exact ? "Jump to \(place.detail) in \(place.appName) (⌘J)" : "Bring \(place.appName) forward (⌘J)")
@@ -1658,7 +2220,7 @@ struct SessionControls: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .controlSize(room.short ? .small : .regular)
+            .buttonStyle(QuietButton(small: room.short))
             .disabled(true)
             .help("Finding its window\u{2026}")
         }
@@ -1724,12 +2286,18 @@ struct SessionControls: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .controlSize(room.short ? .small : .regular)
+        .buttonStyle(QuietButton(small: room.short))
     }
 
     /// Under the boxes: why a jump didn't work, what opening here waits for, why it failed.
     @ViewBuilder
     private func notes(_ phase: SessionKeeper.Phase?) -> some View {
+        if details.branching {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 12, height: 12)
+                note("Making a branch\u{2026}", .secondary)
+            }
+        }
         if let problem = details.jumpProblem {
             note(problem, .orange)
         }
@@ -1799,18 +2367,23 @@ struct PromptRowView: View {
     var currentMatch = false
     /// Each move to it as the match: its answer scrolls to the words (0: never).
     var reveal = 0
+    /// Branch from Here: a branch of the session beginning after this turn (nil: it can't be).
+    var branch: (() -> Void)?
     @AppStorage(TextStyle.sizeKey) private var textSize = TextStyle.standardSize
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
 
     static let column: CGFloat = 16
-    static let dotY: CGFloat = 15
+    /// The dot, level with the card's first line.
+    static let dotY: CGFloat = 21
+    /// Between one card and the next (half above, half below each): the tree's line runs through it.
+    static let gap: CGFloat = 8
 
     var body: some View {
         let turn = row.turn
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: 4) {
             HistoryGutter(row: row)
                 .frame(width: CGFloat(row.depth + 1) * Self.column + 4)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(Self.when(turn.askedAt, now: now))
                         .uiFont(10.5, digits: true)
@@ -1830,6 +2403,17 @@ struct PromptRowView: View {
                         badge("Edited away", help: "You went back and asked something else here; this line was left behind")
                     }
                     Spacer(minLength: 0)
+                    if let branch {
+                        Button(action: branch) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .uiFont(10.5, weight: .medium)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Branch from here: a new session with the conversation up to this prompt and its answer. What you send there leaves this session as it is.")
+                    }
                     if !turn.usage.isEmpty {
                         Text("\(TokenStatistics.compact(turn.tokens.total)) tokens")
                             .uiFont(10.5, digits: true)
@@ -1856,6 +2440,11 @@ struct PromptRowView: View {
                         }
                         let read = steps?.steps.isEmpty == false ? steps : nil
                         if read != nil || turn.answer != nil {
+                            // The prompt above, the agent's answer below.
+                            Rectangle()
+                                .fill(Theme.border)
+                                .frame(height: 1)
+                                .padding(.vertical, 4)
                             // The words in the prompt itself: it shows them; else the answer scrolls to them.
                             let inPrompt = !searched.isEmpty && turn.text.range(of: searched, options: HistorySearch.options) != nil
                             TurnPage(steps: read, answer: turn.answer ?? "", whole: wholeAnswer, showWhole: showWhole,
@@ -1889,13 +2478,19 @@ struct PromptRowView: View {
                     }
                 }
             }
-            .padding(.vertical, 6)
-            .padding(.trailing, 14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The match shown now, among those found: its edge blue.
+            .historyCard(marked: currentMatch)
+            .padding(.vertical, Self.gap / 2)
         }
-        .padding(.leading, 10)
-        // The match shown now, among those found.
-        .background(currentMatch ? Color.accentColor.opacity(0.07) : Color.clear)
         .opacity(row.current ? 1 : 0.6)
+        .contextMenu {
+            if let branch {
+                Button("Branch from Here", action: branch)
+            }
+        }
     }
 
     static func when(_ date: Date, now: Date) -> String {
@@ -1913,7 +2508,7 @@ struct PromptRowView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
-            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            .background(Capsule().fill(Theme.fill))
             .help(help)
     }
 
@@ -1926,11 +2521,108 @@ extension PromptRowView: Equatable {
     static func == (a: PromptRowView, b: PromptRowView) -> Bool {
         a.row == b.row && a.reminded == b.reminded && a.expanded == b.expanded && a.wholeAnswer == b.wholeAnswer
             && a.now == b.now && a.steps == b.steps && a.searched == b.searched && a.currentMatch == b.currentMatch && a.reveal == b.reveal
+            && (a.branch == nil) == (b.branch == nil)
+    }
+}
+
+/// Where a branch begins, after the history it takes (shown until its own log has
+/// it): its name, what it's of, and that what's sent goes to it alone.
+struct BranchStartRow: View {
+    @ObservedObject var details: SessionDetails
+    let fresh: SessionDetails.Fresh
+    let branch: SessionDetails.Branch
+
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 8) {
+                line
+                Label(branch.name ?? "Branch", systemImage: "arrow.triangle.branch")
+                    .uiFont(11.5, weight: .semibold)
+                    .lineLimit(1)
+                    .foregroundStyle(Theme.accent)
+                    .layoutPriority(1)
+                line
+            }
+            Text(fresh.started
+                 ? "Branched from \u{201C}\(branch.title)\u{201D}: the prompt below goes to the branch alone."
+                 : "Begins here, from \u{201C}\(branch.title)\u{201D}. What you send next goes to the branch alone; that session stays as it is.")
+                .uiFont(10.5)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var line: some View {
+        Rectangle()
+            .fill(Theme.accent.opacity(0.35))
+            .frame(height: 1)
     }
 }
 
 /// A prompt just sent from here: at the end of the line, as the latest, until
 /// the session's log has it and it shows as itself.
+/// A new session's window before its log shows: where it begins, then the
+/// first prompt, sent.
+struct FreshSessionView: View {
+    @ObservedObject var details: SessionDetails
+    let fresh: SessionDetails.Fresh
+
+    var body: some View {
+        if let pending = details.pending {
+            ScrollView {
+                PendingPromptRow(pending: pending, client: details.agent.clientName, now: details.now, lineAbove: false)
+                    .padding(.vertical, 8)
+            }
+        } else if let branch = fresh.branchOf {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "arrow.triangle.branch")
+                    .uiFont(22)
+                    .foregroundStyle(.secondary)
+                Text(branch.name ?? "Branch of \u{201C}\(branch.title)\u{201D}")
+                    .uiFont(14, weight: .semibold)
+                    .multilineTextAlignment(.center)
+                Text(fresh.folder + (details.host.map { " on \($0)" } ?? ""))
+                    .uiFont(11, design: .monospaced)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                Text("Its \(branch.prompts == 1 ? "prompt" : "\(branch.prompts) prompts") so far go with it. What you send next goes to the branch alone; the session it came from stays as it is.")
+                    .uiFont(11)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Spacer()
+            }
+            .padding(.horizontal, 30)
+            .frame(maxWidth: .infinity)
+        } else {
+            VStack(spacing: 8) {
+                Spacer()
+                AgentMark(agent: details.agent)
+                Text("New \(details.agent.clientName) session")
+                    .uiFont(14, weight: .semibold)
+                Text(fresh.folder + (details.host.map { " on \($0)" } ?? ""))
+                    .uiFont(11, design: .monospaced)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                Text("Your first prompt below begins it, in that folder. Then this window follows the session like any other.")
+                    .uiFont(11)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Spacer()
+            }
+            .padding(.horizontal, 30)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
 struct PendingPromptRow: View {
     static let id = "pending-prompt"
     let pending: SessionDetails.PendingPrompt
@@ -1952,7 +2644,7 @@ struct PendingPromptRow: View {
                 context.fill(Path(ellipseIn: CGRect(x: x - 4.5, y: dotY - 4.5, width: 9, height: 9)), with: .color(.accentColor))
             }
             .frame(width: PromptRowView.column + 4)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(PromptRowView.when(pending.at, now: now))
                         .uiFont(10.5, digits: true)
@@ -1966,7 +2658,7 @@ struct PendingPromptRow: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        .background(Capsule().fill(Theme.fill))
                     Spacer(minLength: 0)
                 }
                 Text(pending.text)
@@ -1982,10 +2674,61 @@ struct PendingPromptRow: View {
                     .uiFont(11)
                     .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 6)
-            .padding(.trailing, 14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .historyCard()
+            .padding(.vertical, PromptRowView.gap / 2)
         }
-        .padding(.leading, 10)
+    }
+}
+
+/// Inside a ScrollView: its scroll bar floats over what scrolls, shown while
+/// scrolling, rather than in a solid track beside it (as macOS draws it with a
+/// mouse connected), which showed as a white strip beside the cards. SwiftUI
+/// sets the style back as it updates the scroll view, so it's watched and set again.
+struct OverlayScroller: NSViewRepresentable {
+    final class Probe: NSView {
+        private var watch: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            watch?.invalidate()
+            watch = nil
+            guard window != nil, let scroll = enclosingScrollView else { return }
+            scroll.scrollerStyle = .overlay
+            watch = scroll.observe(\.scrollerStyle) { scroll, _ in
+                // At once, so the solid track isn't drawn in between.
+                MainActor.assumeIsolated {
+                    if scroll.scrollerStyle != .overlay {
+                        scroll.scrollerStyle = .overlay
+                    }
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// A prompt's card in an agent window: on the page, a little see-through on
+/// frosted glass; `marked`, its edge blue (the match shown now).
+struct HistoryCard: ViewModifier {
+    var marked = false
+    @AppStorage(FrostedGlass.key) private var glass = true
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        content
+            .background(shape.fill(glass ? Theme.card.opacity(0.82) : Theme.card))
+            .overlay(shape.strokeBorder(marked ? Theme.accent.opacity(0.6) : Theme.border, lineWidth: marked ? 1.5 : 1))
+    }
+}
+
+extension View {
+    func historyCard(marked: Bool = false) -> some View {
+        modifier(HistoryCard(marked: marked))
     }
 }
 
@@ -2029,7 +2772,7 @@ struct HistoryGutter: View {
             if row.current {
                 context.fill(dot, with: .color(.accentColor))
             } else {
-                context.fill(dot, with: .color(Color(nsColor: .windowBackgroundColor)))
+                context.fill(dot, with: .color(Theme.card))
                 context.stroke(dot, with: line, lineWidth: 1.5)
             }
         }
@@ -2080,7 +2823,9 @@ struct OutcomeBadge: View {
     }
 }
 
-/// The pin in an agent window's title bar: pinned, the window stays above other windows.
+/// The pin in an agent window's title bar: clicked, the window stays above
+/// every app's windows on its desktop; right-clicked, the choice of that, of
+/// every desktop, or of only beside its session's own window (VS Code's, Zed's…).
 struct PinButton: View {
     @ObservedObject var details: SessionDetails
 
@@ -2091,13 +2836,50 @@ struct PinButton: View {
             Image(systemName: details.pinned ? "pin.fill" : "pin")
                 .uiFont(11.5, weight: .medium)
                 .rotationEffect(.degrees(details.pinned ? 0 : 45))
-                .foregroundStyle(details.pinned ? Color.accentColor : Color.secondary)
+                .foregroundStyle(details.pinMode == .everywhere ? Color.orange : details.pinMode == .toWindow ? Color.purple
+                                 : details.pinned ? Theme.accent : Color.secondary)
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .frame(width: 30, height: 28)
-        .help(details.pinned ? "Unpin: let other windows cover this one again" : "Pin: keep this window above other windows, on every Space")
+        .contextMenu {
+            choice("Pin on This Desktop", .desktop)
+            choice("Pin on Every Desktop", .everywhere)
+            choice("Pin to Its Window" + (details.pinnedApp.map { " in \($0)" } ?? ""), .toWindow)
+            if details.pinned {
+                Divider()
+                Button("Unpin") { details.pin(.off) }
+            }
+        }
+        .help(help)
+    }
+
+    /// A way to pin it, ticked when it's pinned so.
+    private func choice(_ title: String, _ mode: SessionDetails.PinMode) -> some View {
+        Button {
+            details.pin(mode)
+        } label: {
+            if details.pinMode == mode {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private var help: String {
+        switch details.pinMode {
+        case .off:
+            return "Pin: keep this window above all other windows on this desktop. Right-click for every desktop, or for only beside its session's window."
+        case .desktop:
+            return "Pinned above all windows on this desktop. Click to unpin; right-click for more."
+        case .toWindow:
+            return "Pinned to its session's window" + (details.pinnedApp.map { " in \($0)" } ?? "")
+                + ": it shows while that window's in front, and hides while another app is. Click to unpin."
+        case .everywhere:
+            return "Pinned above all windows, on every desktop. Click to unpin."
+        }
     }
 }
 

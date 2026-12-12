@@ -78,13 +78,16 @@ enum AnswerContent: Hashable {
 /// An agent's answer from its Markdown: formulas by KaTeX, code in boxes,
 /// tables, lists and links, drawn by WebKit from files bundled with the app.
 /// It's as tall as the answer, scrolls with what's around it, and its text can
-/// be selected and copied. Links open in the browser.
+/// be selected and copied. Links open in the browser; files it names, given
+/// `openingFiles`, by the window.
 public struct MarkdownView: View {
     let content: AnswerContent
     let fontSize: CGFloat
     let font: MarkdownFont
     /// Words searched for, marked where they show; `revealing` changed, the window scrolls to the first.
     var search = AnswerSearch()
+    /// Opens a file the answer names, clicked: its target as written.
+    var openFile: ((String) -> Void)?
     @State private var height: CGFloat
 
     public init(_ markdown: String, fontSize: CGFloat, font: MarkdownFont = .system) {
@@ -125,8 +128,17 @@ public struct MarkdownView: View {
     }
 
     public var body: some View {
-        AnswerWebView(content: content, fontSize: fontSize, font: font, search: search, height: $height)
+        AnswerWebView(content: content, fontSize: fontSize, font: font, search: search, openFile: openFile, height: $height)
             .frame(height: max(height, fontSize * 1.5))
+    }
+
+    /// Files it names (a link to a path, a path in code, a changed file) open by
+    /// `open` when clicked, given the target as written: "Sources/App.swift#L42",
+    /// "/Users/me/app/main.rs:12". Nil, they're shown as they are.
+    public func openingFiles(_ open: ((String) -> Void)?) -> MarkdownView {
+        var view = self
+        view.openFile = open
+        return view
     }
 
     /// `query` marked wherever it shows; each new `reveal` number scrolls the window to the first (0: never).
@@ -160,6 +172,7 @@ struct AnswerWebView: NSViewRepresentable {
     let fontSize: CGFloat
     let font: MarkdownFont
     let search: AnswerSearch
+    let openFile: ((String) -> Void)?
     @Binding var height: CGFloat
 
     func makeCoordinator() -> AnswerCoordinator {
@@ -175,7 +188,8 @@ struct AnswerWebView: NSViewRepresentable {
 
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.height = $height
-        context.coordinator.show(content, fontSize: fontSize, font: font, in: view)
+        context.coordinator.openFile = openFile
+        context.coordinator.show(content, fontSize: fontSize, font: font, files: openFile != nil, in: view)
         context.coordinator.mark(search, in: view)
     }
 
@@ -189,6 +203,7 @@ struct AnswerWebView: UIViewRepresentable {
     let fontSize: CGFloat
     let font: MarkdownFont
     let search: AnswerSearch
+    let openFile: ((String) -> Void)?
     @Binding var height: CGFloat
 
     func makeCoordinator() -> AnswerCoordinator {
@@ -208,7 +223,8 @@ struct AnswerWebView: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.height = $height
-        context.coordinator.show(content, fontSize: fontSize, font: font, in: view)
+        context.coordinator.openFile = openFile
+        context.coordinator.show(content, fontSize: fontSize, font: font, files: openFile != nil, in: view)
         context.coordinator.mark(search, in: view)
     }
 
@@ -222,9 +238,28 @@ struct AnswerWebView: UIViewRepresentable {
 @MainActor
 final class AnswerCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     var height: Binding<CGFloat>
+    /// Opens a file the page names, clicked.
+    var openFile: ((String) -> Void)?
+    /// Where a code box's Copy puts its line: the clipboard (the self-test keeps it instead).
+    var copyLine: (String) -> Void = { line in
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+        #else
+        UIPasteboard.general.string = line
+        #endif
+    }
     private var loaded = false
-    private var wanted: (content: AnswerContent, fontSize: CGFloat, font: MarkdownFont)?
-    private var shown: (content: AnswerContent, fontSize: CGFloat, font: MarkdownFont)?
+    private var wanted: Drawing?
+    private var shown: Drawing?
+
+    /// What the page shows, and how: whether the files it names open.
+    private struct Drawing: Equatable {
+        var content: AnswerContent
+        var fontSize: CGFloat
+        var font: MarkdownFont
+        var files: Bool
+    }
 
     init(height: Binding<CGFloat>) {
         self.height = height
@@ -235,6 +270,8 @@ final class AnswerCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHa
         configuration.userContentController.add(WeakMessages(coordinator), name: "size")
         configuration.userContentController.add(WeakMessages(coordinator), name: "reveal")
         configuration.userContentController.add(WeakMessages(coordinator), name: "selection")
+        configuration.userContentController.add(WeakMessages(coordinator), name: "file")
+        configuration.userContentController.add(WeakMessages(coordinator), name: "copy")
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         return configuration
     }
@@ -264,17 +301,17 @@ final class AnswerCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHa
         view.configuration.userContentController.removeScriptMessageHandler(forName: "size")
         view.configuration.userContentController.removeScriptMessageHandler(forName: "reveal")
         view.configuration.userContentController.removeScriptMessageHandler(forName: "selection")
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "file")
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "copy")
     }
 
-    func show(_ content: AnswerContent, fontSize: CGFloat, font: MarkdownFont = .system, in view: WKWebView) {
-        wanted = (content, fontSize, font)
+    func show(_ content: AnswerContent, fontSize: CGFloat, font: MarkdownFont = .system, files: Bool = false, in view: WKWebView) {
+        wanted = Drawing(content: content, fontSize: fontSize, font: font, files: files)
         render(in: view)
     }
 
     private func render(in view: WKWebView) {
-        guard loaded, let wanted,
-              wanted.content != shown?.content || wanted.fontSize != shown?.fontSize || wanted.font != shown?.font
-        else { return }
+        guard loaded, let wanted, wanted != shown else { return }
         shown = wanted
         func json<T: Encodable>(_ value: T) -> String {
             (try? JSONEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
@@ -282,6 +319,9 @@ final class AnswerCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHa
         var options = ["size": json(Double(wanted.fontSize))]
         if let css = wanted.font.css {
             options["font"] = json(css)
+        }
+        if wanted.files {
+            options["files"] = "true"
         }
         let settings = "{" + options.map { "\($0.key): \($0.value)" }.joined(separator: ", ") + "}"
         switch wanted.content {
@@ -346,6 +386,19 @@ final class AnswerCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHa
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "reveal" {
             reveal(message.body)
+            return
+        }
+        if message.name == "copy" {
+            // A one-line code box's Copy.
+            if let line = message.body as? String, !line.isEmpty {
+                copyLine(line)
+            }
+            return
+        }
+        if message.name == "file" {
+            if let target = message.body as? String, !target.isEmpty {
+                openFile?(target)
+            }
             return
         }
         if message.name == "selection" {
@@ -457,33 +510,39 @@ public enum MarkdownProbe {
         public var selected: String?
         /// What `asking` came to, run on the page last.
         public var answer: String?
+        /// The files clicked on it, as the window was asked to open them (with `files`).
+        public var opened: [String] = []
+        /// What its code boxes' Copy buttons copied (kept here, not on the clipboard).
+        public var copied: [String] = []
     }
 
     public static func render(
         _ markdown: String, counting selectors: [String], width: CGFloat = 520, fontSize: CGFloat = 13, dark: Bool = false,
-        then script: String? = nil, asking question: String? = nil, timeout: TimeInterval = 15
+        files: Bool = false, then script: String? = nil, asking question: String? = nil, timeout: TimeInterval = 15
     ) async -> Result? {
-        await render(.markdown(markdown), counting: selectors, width: width, fontSize: fontSize, font: .system, dark: dark, then: script,
-                     asking: question, timeout: timeout)
+        await render(.markdown(markdown), counting: selectors, width: width, fontSize: fontSize, font: .system, dark: dark, files: files,
+                     then: script, asking: question, timeout: timeout)
     }
 
     /// A turn's steps (as `MarkdownView(stepsJSON:)` takes them), the same way;
     /// `then` runs on the page first (a click on a part).
     public static func render(
         stepsJSON: String, counting selectors: [String], width: CGFloat = 520, fontSize: CGFloat = 13, font: MarkdownFont = .system,
-        dark: Bool = false, then script: String? = nil, asking question: String? = nil, timeout: TimeInterval = 15
+        dark: Bool = false, files: Bool = false, then script: String? = nil, asking question: String? = nil, timeout: TimeInterval = 15
     ) async -> Result? {
-        await render(.steps(stepsJSON), counting: selectors, width: width, fontSize: fontSize, font: font, dark: dark, then: script,
-                     asking: question, timeout: timeout)
+        await render(.steps(stepsJSON), counting: selectors, width: width, fontSize: fontSize, font: font, dark: dark, files: files,
+                     then: script, asking: question, timeout: timeout)
     }
 
     static func render(
         _ content: AnswerContent, counting selectors: [String], width: CGFloat, fontSize: CGFloat, font: MarkdownFont, dark: Bool,
-        then script: String? = nil, asking question: String? = nil, timeout: TimeInterval
+        files: Bool = false, then script: String? = nil, asking question: String? = nil, timeout: TimeInterval
     ) async -> Result? {
         guard MarkdownAssets.folder != nil else { return nil }
         final class Box {
             var height: CGFloat = 0
+            var opened: [String] = []
+            var copied: [String] = []
         }
         let box = Box()
         let coordinator = AnswerCoordinator(height: Binding(get: { box.height }, set: { box.height = $0 }))
@@ -497,7 +556,11 @@ public enum MarkdownProbe {
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         coordinator.attach(view)
-        coordinator.show(content, fontSize: fontSize, font: font, in: view)
+        if files {
+            coordinator.openFile = { box.opened.append($0) }
+        }
+        coordinator.copyLine = { box.copied.append($0) }
+        coordinator.show(content, fontSize: fontSize, font: font, files: files, in: view)
         let deadline = Date().addingTimeInterval(timeout)
         while box.height == 0, Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -525,7 +588,7 @@ public enum MarkdownProbe {
         let answer = question == nil ? nil : (try? await view.evaluateJavaScript(question!)) as? String
         let image = try? await view.takeSnapshot(configuration: nil)
         return Result(height: box.height, counts: counts, image: image, selected: coordinator.selected.isEmpty ? nil : coordinator.selected,
-                      answer: answer)
+                      answer: answer, opened: box.opened, copied: box.copied)
     }
 }
 #endif

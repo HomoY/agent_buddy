@@ -261,6 +261,10 @@ out.write(json.dumps(first) + "\n")
 
 LONG = 4000
 SHORT = 100000
+# A prompt whole enough for the selection or context sent with it (up to 20,000
+# characters) to be taken off first, as on the Mac: cut before, it took the
+# prompt's own words with it. The prompt itself is cut on the Mac, after.
+PROMPT = 60000
 
 def cut(value, limit):
     return value[:limit] if isinstance(value, str) else value
@@ -454,7 +458,7 @@ def claude(o):
             slim["usage"] = {k: usage[k] for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
                                                      "cache_read_input_tokens") if isinstance(usage.get(k), int)}
         # A sub-agent's words aren't shown; only its tokens count.
-        limit = 0 if o.get("isSidechain") else LONG if m.get("role") == "user" else SHORT
+        limit = 0 if o.get("isSidechain") else PROMPT if m.get("role") == "user" else SHORT
         c = m.get("content")
         if isinstance(c, str):
             slim["content"] = cut(c, limit)
@@ -493,7 +497,7 @@ def codex(o):
         return None
     kind = p.get("type")
     if kind == "user_message":
-        slim = {"type": kind, "message": cut(p.get("message", ""), LONG),
+        slim = {"type": kind, "message": cut(p.get("message", ""), PROMPT),
                 "images": [1] * len(p.get("images") or []), "local_images": [1] * len(p.get("local_images") or [])}
     elif kind == "agent_message":
         slim = {"type": kind, "message": cut(p.get("message", ""), SHORT)}
@@ -510,7 +514,7 @@ def codex(o):
         item = p.get("item") if isinstance(p.get("item"), dict) else {}
         if item.get("type") not in ("UserMessage", "AgentMessage"):
             return None
-        limit = LONG if item.get("type") == "UserMessage" else SHORT
+        limit = PROMPT if item.get("type") == "UserMessage" else SHORT
         parts = []
         for c in item.get("content") or []:
             if isinstance(c, dict):
@@ -566,22 +570,65 @@ if agent == "copilot":
 
 slimmer = {"claude": claude, "codex": codex, "copilot": copilot}[agent]
 
-def stream(file, keep=None, mark=None):
-    with open(file, encoding="utf-8", errors="replace") as f:
-        for line in f:
+def stream(file, keep=None, mark=None, end=None, meta=True, only_meta=False):
+    # end: up to that byte (a branch's parent); meta: its first line (whose log it is) too.
+    with open(file, "rb") as f:
+        at = 0
+        for raw in f:
+            at += len(raw)
+            if end is not None and at > end:
+                break
             try:
-                o = json.loads(line)
+                o = json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
                 continue
             if not isinstance(o, dict) or (keep and not keep(o)):
+                continue
+            is_meta = o.get("type") == "session_meta"
+            if (is_meta and not meta) or (only_meta and not is_meta):
                 continue
             if mark:
                 o.update(mark)
             slim = slimmer(o)
             if slim is not None:
                 out.write(json.dumps(slim, separators=(",", ":")) + "\n")
+            if only_meta:
+                break
 
-stream(path)
+def base_of(file):
+    # A Codex branch (`codex exec fork`) keeps only its own lines: its history
+    # before is its parent's, to a byte (history_base).
+    try:
+        with open(file, encoding="utf-8", errors="replace") as f:
+            meta = json.loads(f.readline())
+    except (OSError, ValueError):
+        return None
+    base = (meta.get("payload") or {}).get("history_base") if isinstance(meta, dict) else None
+    parent = base.get("thread_id") if isinstance(base, dict) else None
+    end = base.get("end_byte_offset") if isinstance(base, dict) else None
+    if not parent or not isinstance(end, int) or "/" in parent:
+        return None
+    for top, _, files in os.walk(root):
+        for name in files:
+            if name.startswith("rollout-") and name.endswith(parent + ".jsonl"):
+                return (os.path.join(top, name), end)
+    return None
+
+def stream_codex(file, end=None, meta=True, depth=0):
+    base = base_of(file) if depth < 5 else None
+    if base is None:
+        stream(file, end=end, meta=meta)
+        return
+    # Its first line (whose log it is), its parent's history, then its own lines.
+    if meta:
+        stream(file, only_meta=True)
+    stream_codex(base[0], end=base[1], meta=False, depth=depth + 1)
+    stream(file, end=end, meta=False)
+
+if agent == "codex":
+    stream_codex(path)
+else:
+    stream(path)
 # Sub-agents' logs, so their tokens count in the job that started them.
 if agent == "claude":
     folder = os.path.join(os.path.dirname(path), os.path.splitext(os.path.basename(path))[0], "subagents")

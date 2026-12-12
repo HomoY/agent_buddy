@@ -147,6 +147,8 @@ final class StatusItemController: NSObject {
     /// Whether the floating panel is showing, and how to show or hide it, for the right-click menu.
     var floatingPanelShown: () -> Bool = { false }
     var setFloatingPanel: (Bool) -> Void = { _ in }
+    /// "Open Agent Buddy": its window.
+    var onOpenHub: () -> Void = {}
 
     /// The app icon, the usage numbers, or nothing.
     var style: MenuBarStyle = .icon {
@@ -229,11 +231,12 @@ final class StatusItemController: NSObject {
             title: shown ? "Hide Floating Panel" : "Show Floating Panel",
             action: #selector(togglePanel), keyEquivalent: "")
         let details = NSMenuItem(title: "Show Details", action: #selector(showDetails), keyEquivalent: "")
+        let hub = NSMenuItem(title: "Open Agent Buddy", action: #selector(openHub), keyEquivalent: "")
         let quit = NSMenuItem(title: "Quit Agent Buddy", action: #selector(quit), keyEquivalent: "")
-        for entry in [panel, details, quit] {
+        for entry in [panel, details, hub, quit] {
             entry.target = self
         }
-        menu.items = [panel, details, .separator(), quit]
+        menu.items = [details, hub, panel, .separator(), quit]
         // Attached for this one click, so the menu opens under the item like any menu bar menu.
         item.menu = menu
         button.performClick(nil)
@@ -246,6 +249,11 @@ final class StatusItemController: NSObject {
 
     @objc private func showDetails() {
         show()
+    }
+
+    /// Agent Buddy's window: new sessions, projects, token usage, agent windows, settings.
+    @objc private func openHub() {
+        onOpenHub()
     }
 
     @objc private func quit() {

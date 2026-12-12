@@ -62,7 +62,7 @@ enum Format {
         return monthDay.string(from: date)
     }
 
-    static func resetLine(_ window: UsageWindow, now: Date) -> String {
+    static func resetLine(_ window: UsageWindow, now: Date, detail withDetail: Bool = true) -> String {
         var parts: [String] = []
         if let resetsAt = window.resetsAt {
             if resetsAt <= now {
@@ -73,7 +73,7 @@ enum Format {
         } else if window.kind == .session {
             parts.append("No session running")
         }
-        if let detail = window.detail {
+        if withDetail, let detail = window.detail {
             parts.append(detail)
         }
         return parts.joined(separator: " · ")

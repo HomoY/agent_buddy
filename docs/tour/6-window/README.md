@@ -1,0 +1,30 @@
+# Agent Buddy's window
+
+**Included:** a double click on the floating panel: New Session, Projects, Token Usage, Agent Windows and Settings, each a page beside a sidebar, with your limits at its foot.<br>
+**Here we show how to:** find everything that isn't your limits in one place, as Typeless lays out its own.
+
+One click on the floating panel (or the menu bar icon) opens the popover: your limits, and with the chart button, your tokens. **Double-click** the floating panel for Agent Buddy's window; ⧉ at the top of the popover opens it too, and so does **Open Agent Buddy** when you right-click the floating panel or the menu bar icon.
+
+While the window is open, Agent Buddy is in the Dock and in **⌘Tab** like any app, with its own menus (**Agent Buddy › Settings…**, **⌘,**); click its Dock icon to bring the window back. Close the window and Agent Buddy is back in the menu bar alone.
+
+<img src="tokens.png" width="860" alt="Token Usage">
+
+- **Token Usage:** the period's totals as tiles (tokens, with a day's average; input, output, cache write and cache read, each with its share), a taller chart by hour or day with each agent's colour named (point at a column for its numbers), tokens **by agent**, **by project** (the folder each job ran in) and **where** (this Mac or a server), the **biggest jobs** (click one for its prompt and answer), and every **model**'s tokens as a table. **Today**, **7 days** or **30 days**; ↻ counts again.
+
+<img src="projects.png" width="860" alt="Projects">
+
+- **Projects:** every folder your agents work in, as Claude's projects are: [more](../5-projects/README.md).
+
+<img src="new-session.png" width="860" alt="New Session">
+
+- **New Session:** a Claude Code or Codex session in a folder you've worked in, here or on a server; **Start** opens its agent window, and your first prompt begins it. ⇧⌘N still opens it as a window of its own.
+
+<img src="windows.png" width="860" alt="Agent Windows">
+
+- **Agent Windows:** every agent window with finished jobs, by day, kept for 90 days, with a search. Click one for its prompts; ↗ goes to where it runs.
+
+<img src="settings.png" width="860" alt="Settings">
+
+- **Settings:** its four tabs, each group with room to breathe: its title and what it's for above it, its choices on a card: [more](../4-settings/README.md).
+
+At the foot of the sidebar, your limits as the floating panel shows them.

@@ -75,11 +75,40 @@
   // A few harmless tags pass; any other HTML shows as text.
   const harmless = /^<\/?(br|sup|sub|kbd|b|i|em|strong|u|s|del|mark|small)\s*\/?>$/i;
 
+  // Files the answer names, opened where the session runs when clicked (the
+  // window says how): a link to a path ("src/app.ts#L42", "/Users/me/app/a.swift:12"),
+  // and a path in code ("Sources/main.swift:30"). Off unless the window can open them.
+  let fileLinks = false;
+
+  // A link's target, if it's a file's: not a web address or another app's link.
+  function fileTarget(href) {
+    if (!href || href.charAt(0) === "#") return null;
+    if (/^file:\/\//i.test(href)) return href;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^(mailto|tel|data|javascript|vbscript|about|blob):/i.test(href)) return null;
+    return href;
+  }
+
+  // Code that is a path with a folder in it, and a file's extension: "Sources/main.swift", "./a.ts:12".
+  const pathInCode = /^(?:~|\.{1,2})?\/?(?:[\w@+.-]+\/)+[\w@+.-]*\.[A-Za-z]\w{0,9}(?::\d+(?:[-:]\d+)?|#L\d+(?:-L?\d+)?)?$/;
+
+  function fileLink(target, inner) {
+    return '<a class="file" href="' + escapeHtml(target) + '" data-file="' + escapeHtml(target) + '" title="Open ' + escapeHtml(target) + '">' + inner + "</a>";
+  }
+
   marked.use({
     gfm: true,
     breaks: false,
     extensions: [mathBlock, mathInline],
     renderer: {
+      link(token) {
+        const target = fileLinks && !token.autolink ? fileTarget(token.href) : null;
+        if (target === null) return false;
+        return fileLink(target, this.parser.parseInline(token.tokens));
+      },
+      codespan(token) {
+        if (!fileLinks || !pathInCode.test(token.text)) return false;
+        return fileLink(token.text, "<code>" + escapeHtml(token.text) + "</code>");
+      },
       html(token) {
         const text = token.text || token.raw || "";
         return harmless.test(text.trim()) ? text.trim() : escapeHtml(text);
@@ -93,7 +122,11 @@
           } catch (error) {}
         }
         const label = lang ? '<div class="lang">' + escapeHtml(lang) + "</div>" : "";
-        return '<div class="code">' + label + '<pre><code class="hljs">' + body + "</code></pre></div>";
+        // A box of one line (a command, a path): a button copies it. Its word is the
+        // style's, not the page's: selections, copies and searches leave it out.
+        const one = token.text.trim() !== "" && !token.text.trim().includes("\n");
+        const copy = one ? '<button class="copy-line" type="button" title="Copy"></button>' : "";
+        return '<div class="code' + (one ? " one-line" : "") + '">' + label + copy + '<pre><code class="hljs">' + body + "</code></pre></div>";
       },
     },
   });
@@ -172,8 +205,15 @@
     return ranges.length;
   }
 
-  // Size and typeface: {size: 13, font: "<CSS font family>"}.
+  // Size and typeface: {size: 13, font: "<CSS font family>", files: whether files open}.
   function apply(options) {
+    const files = !!(options && options.files);
+    if (files !== fileLinks) {
+      fileLinks = files;
+      // Steps drawn before are drawn again, with their files linked or not.
+      drawn.forEach((part) => part.node.remove());
+      drawn = [];
+    }
     const style = document.documentElement.style;
     style.setProperty("--size", ((options && options.size) || 13) + "px");
     if (options && options.font) {
@@ -266,14 +306,29 @@
   }
 
   // "Bash(swift build)": the tool, then what it ran on; cut at two lines, all
-  // of it when you point at it.
-  function call(text) {
+  // of it when you point at it. A changed file's name opens it, at the change.
+  function call(text, step) {
     const node = element("div", "call");
     node.title = text;
     const open = text.indexOf("(");
     if (open > 0 && text.endsWith(")")) {
       node.appendChild(element("span", "tool", text.slice(0, open)));
-      node.appendChild(element("span", "arg", text.slice(open)));
+      const arg = element("span", "arg");
+      const path = text.slice(open + 1, -1);
+      if (fileLinks && step && step.kind === "changed" && path) {
+        const hunk = (step.hunks || []).find((one) => one.newStart > 0);
+        const target = path + (hunk ? ":" + hunk.newStart : "");
+        arg.appendChild(document.createTextNode("("));
+        const link = element("a", "file", path);
+        link.href = target;
+        link.setAttribute("data-file", target);
+        link.title = "Open " + target;
+        arg.appendChild(link);
+        arg.appendChild(document.createTextNode(")"));
+      } else {
+        arg.textContent = text.slice(open);
+      }
+      node.appendChild(arg);
     } else {
       node.appendChild(element("span", "tool", text));
     }
@@ -302,7 +357,7 @@
     item.appendChild(element("span", "dot", "●"));
     const body = element("div", "body");
     const head = element("div", "head");
-    head.appendChild(call(step.text || ""));
+    head.appendChild(call(step.text || "", step));
     body.appendChild(head);
     const change = step.change || 0;
     if (step.outcome || change) {
@@ -425,7 +480,7 @@
       const entry = element("div", "change");
       entry.id = "change-" + (index + 1);
       const head = element("div", "change-head");
-      head.appendChild(call(step.text || ""));
+      head.appendChild(call(step.text || "", step));
       if (step.outcome) head.appendChild(element("div", "summary", step.outcome));
       entry.appendChild(head);
       const count = lineCount(step);
@@ -770,6 +825,8 @@
       case "a": {
         const href = node.getAttribute("href") || "";
         const text = inlineOf(node);
+        // A path in code, linked here: the code, as written.
+        if (node.hasAttribute("data-file") && node.textContent === href) return text;
         return !href || text === href ? text : "[" + text + "](" + href + ")";
       }
       case "img":
@@ -842,6 +899,30 @@
   window.addEventListener("blur", () => {
     if (lastSelected && lastRange) keep(lastRange);
   });
+
+  // A one-line code box's Copy: the window puts the line on the clipboard.
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest && event.target.closest("button.copy-line");
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const box = button.closest(".code");
+    const line = box && box.querySelector("pre") ? box.querySelector("pre").textContent.replace(/\n+$/, "") : "";
+    const handlers = window.webkit && window.webkit.messageHandlers;
+    if (line && handlers && handlers.copy) handlers.copy.postMessage(line);
+    button.classList.add("copied");
+    setTimeout(() => button.classList.remove("copied"), 1400);
+  }, true);
+
+  // A file clicked: the window opens it (the target as the answer wrote it).
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest && event.target.closest("a[data-file]");
+    if (!link) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handlers = window.webkit && window.webkit.messageHandlers;
+    if (handlers && handlers.file) handlers.file.postMessage(link.getAttribute("data-file"));
+  }, true);
 
   new ResizeObserver(postHeight).observe(root);
   let lastWidth = 0;

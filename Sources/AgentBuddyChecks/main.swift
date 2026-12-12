@@ -5,7 +5,6 @@ import AgentBuddyCore
 //   swift run AgentBuddyChecks                 fixtures + a live FSEvents watcher test in a temp folder
 //   swift run AgentBuddyChecks --live          read your real Claude, ChatGPT (Codex) and Copilot limits
 //   swift run AgentBuddyChecks --replay FILE   run a real session log through its tracker, ignoring freshness
-//   swift run AgentBuddyChecks --mock-ntfy     a mock ntfy server on 127.0.0.1, for AgentBuddy --selftest-phone
 //   swift run AgentBuddyChecks --history FILE  the prompt tree of a session log, as the history window shows it
 //   swift run AgentBuddyChecks --codex-resets  ask codex-reset.com once for everyone's Codex resets
 
@@ -148,8 +147,32 @@ func checkClaudeUsage() {
     check(credits.hasPrefix("Usage credits on: ") && credits.contains("12.50") && credits.hasSuffix("used, past your plan's limits"),
           "usage credits on: what they've covered, in this Mac's money format: \(credits)")
     if let weekly {
-        check(weekly.menuValues(at: Date()).map { "\($0.tag ?? "") \($0.text)" } == ["wk 4%", "Fable 0%"], "the bar: the week, then Fable's")
+        // Before the sample's limits reset (a later day would show them reset).
+        let before = ISO8601DateFormatter().date(from: "2026-11-05T00:00:00Z") ?? Date()
+        check(weekly.menuValues(at: before).map { "\($0.tag ?? "") \($0.text)" } == ["wk 4%", "Fable 0%"], "the bar: the week, then Fable's")
     }
+    // December's answer: a limit counted in dollars (under a code name), and where the week went.
+    let dollars = try? ClaudeUsage.parse(payload: json("""
+    {"rate_limits_available": true, "rate_limits": {
+       "seven_day": {"utilization": 69, "limit_dollars": null, "used_dollars": null, "resets_at": "2026-12-11T23:59:59+00:00"},
+       "harbor_lantern": {"limit_dollars": 100, "used_dollars": 74.431874, "remaining_dollars": 25.568126, "utilization": 74.431874,
+                          "resets_at": "2026-12-13T13:18:38.044152+00:00", "locked_reason": null},
+       "amber_cistern": null, "copper_kite": {"limit_dollars": 0, "used_dollars": 0},
+       "seven_day_breakdown": {"rows": [{"display_name": "Claude Code", "key": "claude_code", "percent": 97, "percent_of_limit": 67},
+                                        {"display_name": "Chats", "key": "chat", "percent": 0, "percent_of_limit": 0},
+                                        {"display_name": "Cowork", "key": "cowork", "percent": 3, "percent_of_limit": 2}]},
+       "meter": {"show_from": 70, "warning": 75, "critical": 90},
+       "extra_usage": {"is_enabled": true, "spend_limit_reached": true}}}
+    """), profile: JSON(nil))
+    let allowance = dollars?.windows.last
+    check(dollars?.windows.map(\.id) == ["claude.weekly", "claude.dollars.harbor_lantern"] && allowance?.kind == .other
+          && allowance?.title == "Dollar allowance" && allowance?.detail == "$74.43 of $100 used \u{00B7} $25.57 left"
+          && allowance?.resetsAt == Dates.parse("2026-12-13T13:18:38.044152+00:00") && Int(allowance?.usedPercent ?? 0) == 74,
+          "a limit in dollars: used of the total, what's left, its reset: \(allowance?.detail ?? "-")")
+    check(dollars?.windows.first?.detail == "Claude Code 67%, Cowork 2%", "the week, with where it went (nothing for none)")
+    check(dollars?.menuWindows.map(\.id) == ["claude.weekly"], "the menu bar keeps to the week")
+    check(dollars?.notes == ["Your extra usage has reached its spend limit"], "extra usage at its spend limit is said")
+    check(ClaudeUsage.dollars(100) == "$100" && ClaudeUsage.dollars(0.5) == "$0.50" && ClaudeUsage.dollars(25.568) == "$25.57", "dollar amounts")
     check(ClaudeUsage.planName(profile: json(#"{"organizationType": "claude_max", "userRateLimitTier": "default_claude_max_5x"}"#), subscription: nil) == "Max 5x"
           && ClaudeUsage.planName(profile: JSON(nil), subscription: "pro") == "Pro", "plan from the tier, else the subscription")
 }
@@ -201,6 +224,24 @@ func checkCodexUsage() {
     check(CodexUsage.periodName(minutes: 1440, secondary: false) == "Daily" && CodexUsage.periodName(minutes: 4320, secondary: false) == "3-day"
           && CodexUsage.periodName(minutes: 43200, secondary: true) == "Monthly" && CodexUsage.periodName(minutes: 90, secondary: false) == "2-hour",
           "period names")
+
+    // December's answer: when the free resets expire, and what stops Codex.
+    let first = Date(timeIntervalSince1970: 1_797_120_000)
+    let formatter = DateFormatter()
+    formatter.dateFormat = "MMM d"
+    let stopped = CodexUsage.parse(limits: json("""
+    {"rateLimitsByLimitId": {"codex": {"limitId": "codex", "primary": {"usedPercent": 100, "windowDurationMins": 10080},
+        "rateLimitReachedType": "rate_limit_reached", "spendControlReached": true}},
+     "rateLimitResetCredits": {"availableCount": 2, "credits": [
+        {"expiresAt": 1797500000, "status": "available", "title": "Full reset", "resetType": "codexRateLimits"},
+        {"expiresAt": 1797000000, "status": "used", "title": "Full reset"},
+        {"expiresAt": 1797120000, "status": "available", "title": "Full reset"}]}}
+    """), account: JSON(nil))
+    check(stopped.notes.first == "2 free limit resets available in Codex (the first expires \(formatter.string(from: first)))",
+          "free resets: when the first unused one expires: \(stopped.notes.first ?? "-")")
+    check(stopped.notes.contains("Codex says a limit is reached (rate limit reached)")
+          && stopped.notes.contains("Your workspace's spend control for Codex is reached"), "a limit reached, a spend control reached")
+    check(reading.notes.count == 1, "nothing reached: only the resets")
 }
 
 func checkCopilotUsage() {
@@ -1159,21 +1200,20 @@ if arguments.first == "--stats" {
 } else if arguments.first == "--watch" {
     let seconds = arguments.count > 1 ? Double(arguments[1]) ?? 20 : 20
     watch(seconds: seconds, root: arguments.count > 2 ? arguments[2] : nil)
+} else if arguments.first == "--work-folders" {
+    // The folders on this Mac a new session could begin in, as the New Session window lists them.
+    let start = Date()
+    let folders = WorkFolders.local(since: Date().addingTimeInterval(-90 * 86_400))
+    print("\(folders.count) folders in \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+    for folder in folders.prefix(arguments.count > 1 ? Int(arguments[1]) ?? 10 : 10) {
+        print("  \(folder.path)  (\(folder.agents.map(\.clientName).joined(separator: ", ")))")
+    }
 } else if arguments.first == "--round-trip", arguments.count > 1 {
     // How the agent windows' signal measures a server: `--round-trip HOST`.
     let measured = RoundTrip.measure(arguments[1])
     print(measured.map { "\(arguments[1]): \($0.milliseconds) ms by \($0.how)" } ?? "\(arguments[1]): no reply")
 } else if arguments.first == "--live" {
     live()
-} else if arguments.first == "--remote-snapshot" {
-    #if PHONE_CHECKS
-    MainActor.assumeIsolated {
-        remoteSnapshots(into: URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : NSTemporaryDirectory() + "AgentBuddyRemote-snapshots"))
-    }
-    #else
-    print("Agent Buddy Remote, the iPhone and Apple Watch app, isn't in this copy")
-    exit(1)
-    #endif
 } else if arguments.first == "--job-parity", arguments.count > 1 {
     jobParity(Array(arguments.dropFirst()))
 } else if arguments.first == "--reading-parity", arguments.count > 1 {
@@ -1390,15 +1430,59 @@ if arguments.first == "--stats" {
     } else {
         print("Zed: no selection saved")
     }
+} else if arguments.first == "--projects" {
+    // This Mac's sessions as the Projects window reads them: how many, and how fast (no names).
+    let started = Date()
+    let sessions = Projects.local()
+    let first = Date().timeIntervalSince(started)
+    let known = Dictionary(sessions.compactMap { session in session.path.map { ($0, session) } }, uniquingKeysWith: { a, _ in a })
+    let again = Date()
+    _ = Projects.local(known: known)
+    let projects = Projects.gather(local: sessions, archive: SessionArchive(), notes: [:])
+    let named = sessions.filter { $0.title != nil }.count
+    print("\(sessions.count) sessions (\(named) named) in \(projects.count) projects; read in \(String(format: "%.2f", first)) s, again in \(String(format: "%.2f", Date().timeIntervalSince(again))) s")
+    let gone = projects.filter { !FileManager.default.fileExists(atPath: $0.folder) }
+    let temporary = projects.filter { ["/private/var/folders/", "/var/folders/", "/tmp/", "/private/tmp/"].contains(where: $0.folder.hasPrefix) }
+    print("\(gone.count) of them no longer there, \(temporary.count) in temporary folders")
+    print("sessions per project: \(projects.map(\.sessions.count).sorted(by: >).prefix(12).map(String.init).joined(separator: " "))")
+} else if arguments.first == "--usage-shape" {
+    // Claude Code's and Codex's usage answers as they are now: keys, numbers, dates (an address masked).
+    func show(_ value: Any?, _ indent: String) -> String {
+        switch value {
+        case let object as [String: Any]:
+            return "{\n" + object.keys.sorted().map { key in
+                let masked = ["email", "emailAddress", "account_uuid", "accountUuid", "organization_uuid"].contains(key)
+                return indent + "  " + key + ": " + (masked ? "<masked>" : show(object[key], indent + "  "))
+            }.joined(separator: "\n") + "\n" + indent + "}"
+        case let array as [Any]:
+            return array.isEmpty ? "[]" : "[\n" + array.map { indent + "  " + show($0, indent + "  ") }.joined(separator: "\n") + "\n" + indent + "]"
+        case let text as String:
+            return text.contains("@") ? "<masked>" : "\"" + String(text.prefix(80)) + "\""
+        case let number as NSNumber:
+            return number.stringValue
+        case nil, is NSNull:
+            return "null"
+        default:
+            return String(describing: value!)
+        }
+    }
+    do {
+        print("Claude Code get_usage:")
+        print(show(try ClaudeUsage.rawUsage().raw, ""))
+    } catch {
+        print("Claude: \(error)")
+    }
+    do {
+        let (limits, account) = try CodexUsage.rawLimits()
+        print("Codex account/rateLimits/read:")
+        print(show(limits.raw, ""))
+        print("Codex account/read:")
+        print(show(account.raw, ""))
+    } catch {
+        print("Codex: \(error)")
+    }
 } else if arguments.first == "--codex-resets" {
     liveCodexResets()
-} else if arguments.first == "--mock-ntfy" {
-    #if PHONE_CHECKS
-    serveMockNtfy(port: arguments.count > 1 ? UInt16(arguments[1]) ?? 0 : 0)
-    #else
-    print("The iPhone link's checks, and their mock ntfy server, aren't in this copy")
-    exit(1)
-    #endif
 } else if arguments.first == "--replay", arguments.count > 1 {
     for path in arguments.dropFirst() {
         replay(path)
@@ -1414,15 +1498,14 @@ if arguments.first == "--stats" {
     checkStatistics()
     checkMenuValues()
     checkFolding()
-    #if PHONE_CHECKS
-    checkPhoneFormat()
-    checkPhoneSnapshot()
-    checkWindowFeed()
-    checkPhoneOverHTTP()
-    checkRemoteControl()
-    #endif
     checkHistory()
     checkPromptSelections()
+    checkFileMentions()
+    checkNewSessions()
+    checkEditorSelections()
+    checkBranches()
+    checkUpdates()
+    checkProjects()
     checkRoundTrip()
     checkMissedJobs()
     checkArchive()

@@ -1,9 +1,10 @@
 import AppKit
 import AgentBuddyCore
 
-/// `AgentBuddy --where LOG [--on SERVER] [--agent claude|codex|copilot]`: where a
-/// session runs and what Jump would do, without jumping, and what sending it a
-/// prompt would run, without sending. LOG is a session log on this Mac, or with
+/// `AgentBuddy --where LOG [--on SERVER] [--agent claude|codex|copilot] [--file TARGET]`:
+/// where a session runs and what Jump would do, without jumping, what sending it a
+/// prompt would run, without sending, and what clicking a file an answer names
+/// ("Sources/App.swift#L42") would open, without opening it. LOG is a session log on this Mac, or with
 /// --on, its path on the server, or just the session's id.
 @MainActor
 enum WhereCommand {
@@ -35,6 +36,16 @@ enum WhereCommand {
         print("  client: \(history.client ?? "-"); folders: \(history.folders.joined(separator: ", "))")
         print("  log: \(history.logPath ?? "-")")
         print("  \(history.turns.count) prompts; title: \(history.title ?? "-")")
+        // `--turns N`: the last N prompts' times, how they went and how long their
+        // answers are (never their words), for a window that shows the wrong thing.
+        if let count = arguments.firstIndex(of: "--turns").flatMap({ $0 + 1 < arguments.count ? Int(arguments[$0 + 1]) : nil }) {
+            let clock = DateFormatter()
+            clock.dateFormat = "MM-dd HH:mm:ss"
+            for turn in history.turns.sorted(by: { $0.askedAt < $1.askedAt }).suffix(count) {
+                print("    \(turn.id.prefix(12)) asked \(clock.string(from: turn.askedAt)), ended \(turn.endedAt.map(clock.string(from:)) ?? "-"), "
+                      + "\(turn.outcome), prompt \(turn.text.count) characters (starts with a tag: \(turn.text.hasPrefix("<"))), \(turn.selections.count) selections, answer \(turn.answer?.count ?? 0), branch point \(turn.branchPoint == nil ? "no" : "yes")")
+            }
+        }
         let start = Date()
         let result = PlaceFinder.find(PlaceFinder.Request(
             agent: agent, sessionID: history.sessionID, host: host, client: history.client, folders: history.folders))
@@ -57,6 +68,21 @@ enum WhereCommand {
             }
         case .closed(let reason):
             print("  not open: \(reason) (\(took))")
+        }
+        // What clicking a file an answer names would open: shown, never opened.
+        if let target = arguments.firstIndex(of: "--file").flatMap({ $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }) {
+            let found: SessionPlace? = if case .found(let place) = result { place } else { nil }
+            if let mention = FileMention.parse(target) {
+                let folders = ([history.cwd].compactMap { $0 } + history.folders).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                switch FileOpener.way(mention, folders: folders, host: host, place: found) {
+                case .success(let way):
+                    print("  File \(target): \(FileOpener.describe(way))")
+                case .failure(let problem):
+                    print("  File \(target): \(problem.message)")
+                }
+            } else {
+                print("  File \(target): not a file's link")
+            }
         }
         // What sending it a prompt would run: shown, never run.
         switch PromptSender.plan(PromptSender.Request(history: history, host: host, prompt: "…")) {

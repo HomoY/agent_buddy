@@ -29,6 +29,13 @@ public enum CodexUsage {
     }
 
     static func askAppServer(_ codex: URL) throws -> AgentReading {
+        let (limits, account) = try rawLimits(codex)
+        return parse(limits: limits, account: account)
+    }
+
+    /// The app-server's answers to account/rateLimits/read and account/read, as it gives them.
+    public static func rawLimits(_ codex: URL? = Executables.find("codex")) throws -> (limits: JSON, account: JSON) {
+        guard let codex else { throw ReadError("Codex isn't installed.") }
         let server = JSONLineProcess(
             executable: codex, arguments: ["app-server", "--listen", "stdio://"],
             environment: Environment.engineEnvironment(), directory: Environment.workDirectory)
@@ -67,7 +74,7 @@ public enum CodexUsage {
                 ? "Codex stopped before reporting limits. Run codex login to check your sign-in."
                 : "Codex didn't report its limits in time")
         }
-        return parse(limits: limits, account: account ?? JSON(nil))
+        return (limits, account ?? JSON(nil))
     }
 
     // MARK: - Reading the answer
@@ -123,9 +130,28 @@ public enum CodexUsage {
                     windowSeconds: minutes.map { $0 * 60 }))
             }
         }
-        let credits = either(either(limits, "rateLimitResetCredits", "rate_limit_reset_credits"), "availableCount", "available_count").int
+        let resets = either(limits, "rateLimitResetCredits", "rate_limit_reset_credits")
+        let credits = either(resets, "availableCount", "available_count").int
         if let credits, credits > 0 {
-            reading.notes.append("\(credits) free limit reset\(credits == 1 ? "" : "s") available in Codex")
+            // When the first of them expires, so one isn't lost unused.
+            let expiries = resets["credits"].array
+                .filter { ($0["status"].string ?? "available") == "available" }
+                .compactMap { Dates.epoch(either($0, "expiresAt", "expires_at").double) }
+            let first = expiries.min().map { date -> String in
+                let formatter = DateFormatter()
+                formatter.dateFormat = "MMM d"
+                return " (\(credits == 1 ? "it expires" : "the first expires") \(formatter.string(from: date)))"
+            } ?? ""
+            reading.notes.append("\(credits) free limit reset\(credits == 1 ? "" : "s") available in Codex\(first)")
+        }
+        // Stopped: a limit reached, or a workspace's spend control.
+        for bucket in buckets {
+            if let reached = either(bucket.value, "rateLimitReachedType", "rate_limit_reached_type").nonEmptyString {
+                reading.notes.append("Codex says a limit is reached (\(reached.replacingOccurrences(of: "_", with: " ")))")
+            }
+            if either(bucket.value, "spendControlReached", "spend_control_reached").bool == true {
+                reading.notes.append("Your workspace's spend control for Codex is reached")
+            }
         }
         if reading.windows.isEmpty {
             reading.notes.append("Codex reported no limits for this sign-in.")

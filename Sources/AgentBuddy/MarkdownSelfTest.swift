@@ -234,6 +234,84 @@ enum MarkdownSelfTest {
                 try? png.write(to: file)
                 print("  wrote \(file.path)")
             }
+
+            print("Files an answer names, opened where the session runs")
+            let naming = "The fix is in [SessionDetails.swift:42](Sources/AgentBuddy/SessionDetails.swift#L42), and [the plan](/Users/me/app/plan.md:7); "
+                + "see `Sources/AgentBuddyCore/RoundTrip.swift:56` and [the docs](https://example.com/docs). Not files: `view.frame`, `origin/main`, `README`."
+            let fileSelectors = ["a[data-file]", "a[href^='https']:not([data-file])", "a.file > code", "code"]
+            // Only the files are clicked: a web link would open the browser.
+            let linked = await MarkdownProbe.render(naming, counting: fileSelectors, files: true,
+                                                    then: "document.querySelectorAll('a[data-file]').forEach((a) => a.click())")
+            check(linked?.counts["a[data-file]"] == 3 && linked?.counts["a[href^='https']:not([data-file])"] == 1
+                  && linked?.counts["a.file > code"] == 1 && linked?.counts["code"] == 4,
+                  "links to paths, and a path in code, open; a web link and code that isn't a path don't: \(linked?.counts ?? [:])")
+            check(linked?.opened == ["Sources/AgentBuddy/SessionDetails.swift#L42", "/Users/me/app/plan.md:7", "Sources/AgentBuddyCore/RoundTrip.swift:56"],
+                  "a click gives the window the target as written: \(linked?.opened ?? [])")
+            let unlinked = await MarkdownProbe.render(naming, counting: fileSelectors)
+            check(unlinked?.counts["a[data-file]"] == 0 && unlinked?.counts["a.file > code"] == 0, "where files can't open, nothing's linked")
+            let part = await MarkdownProbe.render(
+                naming, counting: [], files: true,
+                then: "const p = document.querySelector('p'); const r = document.createRange(); r.setStart(p.firstChild, 4); r.setEndAfter(p.lastChild); "
+                    + "getSelection().removeAllRanges(); getSelection().addRange(r)",
+                asking: "copiedMarkdown()")
+            check(part?.answer?.contains("see `Sources/AgentBuddyCore/RoundTrip.swift:56` and") == true
+                  && part?.answer?.contains("[SessionDetails.swift:42](Sources/AgentBuddy/SessionDetails.swift#L42)") == true,
+                  "a part copied: the path in code as code, the links as written: \(part?.answer?.prefix(90) ?? "nothing")")
+            let changedFiles = await MarkdownProbe.render(stepsJSON: json, counting: [".step .call a.file", ".change .call a.file"], files: true,
+                                                          then: "document.querySelectorAll('.step .call a.file').forEach((a) => a.click())")
+            check(changedFiles?.counts[".step .call a.file"] == 2 && changedFiles?.counts[".change .call a.file"] == 2
+                  && changedFiles?.opened == ["proof.tex:40", "notes.tex:1"],
+                  "a changed file's name opens it, at the change: \(changedFiles?.opened ?? [])")
+
+            // A one-line code box: Copy copies its line (kept here, not on the clipboard).
+            let boxes = "Run it:\n\n```bash\nswift build -c release --product AgentBuddy\n```\n\nOr all of them:\n\n```swift\nlet a = 1\nlet b = 2\n```"
+            let copying = await MarkdownProbe.render(boxes, counting: ["button.copy-line", ".code.one-line", ".code"],
+                                                     then: "document.querySelector('button.copy-line').click()",
+                                                     asking: "getSelection().selectAllChildren(document.getElementById('answer')); copiedMarkdown()")
+            check(copying?.counts["button.copy-line"] == 1 && copying?.counts[".code.one-line"] == 1 && copying?.counts[".code"] == 2,
+                  "a box of one line has Copy; one of two lines hasn't: \(copying?.counts ?? [:])")
+            check(copying?.copied == ["swift build -c release --product AgentBuddy"], "Copy copies its line, and only it: \(copying?.copied ?? [])")
+            if let image, let picture = copying?.image, let tiff = picture.tiffRepresentation,
+               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                let file = image.deletingPathExtension().appendingPathExtension("copy.png")
+                try? png.write(to: file)
+                print("  wrote \(file.path)")
+            }
+            check(copying?.answer?.contains("Copy") == false && copying?.answer?.contains("```bash\nswift build -c release --product AgentBuddy\n```") == true,
+                  "the button's word isn't in what's selected and copied")
+
+            // Where a click opens it: shown, not opened.
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ab-files-\(getpid())")
+            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: folder.appendingPathComponent("Sources/a.swift").path, contents: Data("let a = 1\n".utf8))
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let code = URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+            let tool = URL(fileURLWithPath: "/tmp/code")
+            let vscode = SessionPlace(appName: "VS Code", appURL: code, bundleID: "com.microsoft.VSCode",
+                                      move: .editorWindow(cli: tool, folderURI: folder.absoluteString, conversation: nil), exact: true, detail: "")
+            let local = FileOpener.way(FileMention(path: "Sources/a.swift", line: 42), folders: [folder.path], host: nil, place: vscode)
+            check(local == .success(.tool(tool, ["-g", folder.path + "/Sources/a.swift:42"], bundleID: "com.microsoft.VSCode")),
+                  "on this Mac: the session's editor's tool, at the line: \(local)")
+            let elsewhere = FileOpener.way(FileMention(path: "Sources/a.swift"), folders: ["/nonexistent/app", folder.path], host: nil, place: vscode)
+            check(elsewhere == .success(.tool(tool, ["-g", folder.path + "/Sources/a.swift"], bundleID: "com.microsoft.VSCode")),
+                  "a relative path from another of the session's folders, when it's there")
+            check(FileOpener.way(FileMention(path: "Sources/gone.swift"), folders: [folder.path], host: nil, place: vscode)
+                  == .failure(FileOpener.Problem("Sources/gone.swift isn't there (looked in \(folder.lastPathComponent)).")),
+                  "a file that isn't there: said, nothing opened")
+            check(FileOpener.way(FileMention(path: "Sources/"), folders: [folder.path], host: nil, place: vscode)
+                  == .success(.reveal(URL(fileURLWithPath: folder.path + "/Sources"))), "a folder: shown in Finder")
+            let server = SessionPlace(appName: "VS Code", appURL: code, bundleID: "com.microsoft.VSCode",
+                                      move: .editorWindow(cli: tool, folderURI: "vscode-remote://ssh-remote%2Bgpu/home/me/app", conversation: nil),
+                                      exact: true, detail: "")
+            let remote = FileOpener.way(FileMention(path: "src/a b.py", line: 3), folders: ["/home/me/app"], host: "gpu", place: server)
+            check(remote == .success(.tool(tool, ["-g", "--file-uri", "vscode-remote://ssh-remote%2Bgpu/home/me/app/src/a%20b.py:3"], bundleID: "com.microsoft.VSCode")),
+                  "on a server, in VS Code: its window's server, the file's link, the line: \(remote)")
+            let zedApp = URL(fileURLWithPath: "/Applications/Zed.app")
+            let zed = SessionPlace(appName: "Zed", appURL: zedApp, bundleID: "dev.zed.Zed",
+                                   move: .zed(URL(string: "zed://ssh/me@gpu/home/me/app")!), exact: true, detail: "")
+            check(FileOpener.way(FileMention(path: "~/notes.md", line: 9), folders: ["/home/me/app"], host: "gpu", place: zed)
+                  == .success(.link(URL(string: "zed://ssh/me@gpu/home/me/notes.md:9")!, app: zedApp)),
+                  "on a server, in Zed: zed://ssh, ~ as the server's home")
         }
         let deadline = Date().addingTimeInterval(90)
         while !finished.done, Date() < deadline {

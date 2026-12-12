@@ -4,6 +4,16 @@ import Foundation
 /// Who's working, as the watcher tells it from the lines it reads.
 func checkWorking() {
     print("Agents at work")
+    // A prompt Agent Buddy sent and stopped: the agent ended without its turn's end in the log.
+    let stoppedAt = Date(timeIntervalSince1970: 1_793_000_000)
+    let stopped = WorkingSession(agent: .claude, source: "gpu", sessionID: "s1", name: nil, folder: nil, since: stoppedAt.addingTimeInterval(-60),
+                                 lastWork: stoppedAt.addingTimeInterval(-2))
+    let elsewhere = WorkingSession(agent: .codex, source: nil, sessionID: "s2", name: nil, folder: nil, since: stoppedAt, lastWork: stoppedAt)
+    var resumed = stopped
+    resumed.lastWork = stoppedAt.addingTimeInterval(30)
+    check(WorkingRule.without([stopped, elsewhere], stopped: ["claude|gpu|s1": stoppedAt]).map(\.id) == ["codex||s2"]
+          && WorkingRule.without([resumed], stopped: ["claude|gpu|s1": stoppedAt]).count == 1,
+          "a prompt stopped from here: its session isn't at work, unless it writes more after")
     let watcher = TranscriptWatcher(roots: TranscriptWatcher.Roots(
         claudeProjects: URL(fileURLWithPath: "/nonexistent/claude"), codexSessions: URL(fileURLWithPath: "/nonexistent/codex"),
         codexIndex: nil, copilotSessions: URL(fileURLWithPath: "/nonexistent/copilot")))

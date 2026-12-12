@@ -3,7 +3,7 @@ import AppKit
 
 /// Sessions opened in Agent Buddy ("Open here" in an agent window): each kept
 /// open in the background, the agent in its long-running mode, for the window's
-/// message box (and Agent Buddy Remote) to send into. Nothing is kept until you
+/// message box to send into. Nothing is kept until you
 /// move it here; "Let go", closing its window, or quitting ends it. A Codex
 /// thread open in another program is waited for, and taken once that program
 /// lets go of it.

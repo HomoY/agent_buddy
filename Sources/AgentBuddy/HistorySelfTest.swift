@@ -449,8 +449,15 @@ enum HistorySelfTest {
         check(open.window.titlebarAccessoryViewControllers.contains { $0.layoutAttribute == .left && $0.view is NSHostingView<PinButton> },
               "the pin is in the title bar, after the window's buttons")
         open.details.togglePin()
-        check(open.window.level == .floating && open.window.collectionBehavior.contains(.canJoinAllSpaces),
-              "pinned, it floats above other windows, on every Space")
+        check(open.details.pinMode == .desktop && open.window.level == .floating && !WindowPins.shared.isPinned(open.window)
+              && !open.window.collectionBehavior.contains(.canJoinAllSpaces) && open.window.isVisible,
+              "pinned, it floats above every app's windows on its desktop, and stays there")
+        open.details.pin(.toWindow)
+        check(open.window.level == .floating && WindowPins.shared.isPinned(open.window), "pinned to its window, it goes with its session's window")
+        open.details.pin(.everywhere)
+        check(open.window.level == .floating && open.window.collectionBehavior.contains(.canJoinAllSpaces)
+              && !WindowPins.shared.isPinned(open.window) && open.window.isVisible,
+              "pinned above all windows, it floats above them all, on every Space")
         open.details.togglePin()
         check(open.window.level == .normal && open.window.collectionBehavior.contains(.moveToActiveSpace)
               && !open.window.collectionBehavior.contains(.canJoinAllSpaces), "let go, it's an ordinary window again")

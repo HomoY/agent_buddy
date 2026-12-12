@@ -63,6 +63,9 @@ public struct PromptTurn: Identifiable, Equatable, Sendable {
     public var separate: Bool
     /// What was selected and sent with it (by Agent Buddy's message box, or an editor).
     public var selections: [PromptSelection]
+    /// Where a branch of the session can begin after this turn: Claude Code's
+    /// last answer message (its line's uuid, for `--resume-session-at`), Codex's turn id.
+    public var branchPoint: String?
 
     public init(
         id: String, text: String, askedAt: Date, parent: String?, answer: String? = nil, endedAt: Date? = nil,
@@ -249,10 +252,14 @@ public enum SessionHistoryReader {
             history = reading?.claude(data, path: path, session: session)
                 ?? claude(lines: lines(data) + subagentLines(beside: url, session: session), sessionID: session)
         case .codex:
+            // A branch (`codex exec fork`) keeps only its own lines; its history before
+            // is its parent's, to a byte: read in after its first line, which says whose it is.
             let own = lines(data)
+            let before = codexBase(of: own.first, roots: roots)
+            let whole = before.isEmpty ? own : Array(own.prefix(1)) + before + own.dropFirst()
             let thread = own.first?["payload"]["id"].nonEmptyString ?? url.deletingPathExtension().lastPathComponent
             let started = Dates.parse(own.first?["timestamp"].string) ?? .distantPast
-            history = codex(lines: own + codexSubagentLines(of: thread, since: started, in: roots.codexSessions),
+            history = codex(lines: whole + codexSubagentLines(of: thread, since: started, in: roots.codexSessions),
                             sessionID: url.deletingPathExtension().lastPathComponent)
             if history.title == nil {
                 history.title = codexThreadName(history.sessionID)
@@ -266,6 +273,21 @@ public enum SessionHistoryReader {
         }
         history.logPath = path
         return .success(history)
+    }
+
+    /// A Codex branch's history before it branched: its parent's lines up to
+    /// where it branched (`history_base`: the parent's id and a byte offset),
+    /// and theirs before them for a branch of a branch; without their first lines.
+    static func codexBase(of meta: JSON?, roots: TranscriptWatcher.Roots, depth: Int = 0) -> [JSON] {
+        let base = meta?["payload"]["history_base"]
+        guard depth < 5, let parent = base?["thread_id"].nonEmptyString, let end = base?["end_byte_offset"].int, end > 0,
+              let path = locate(agent: .codex, sessionID: parent, roots: roots),
+              let handle = FileHandle(forReadingAtPath: path)
+        else { return [] }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: end)) ?? Data()
+        let theirs = lines(data)
+        return codexBase(of: theirs.first, roots: roots, depth: depth + 1) + theirs.filter { $0["type"].string != "session_meta" }
     }
 
     /// The session's log on this Mac, found by its id (for a window whose jobs
@@ -475,6 +497,7 @@ public enum SessionHistoryReader {
                     turn.answer = SessionHistoryReader.answer(ClaudeTracker.text(of: message)) ?? turn.answer
                 } else if message["model"].string != "<synthetic>" {
                     history.model = message["model"].nonEmptyString ?? history.model
+                    turn.branchPoint = uuid
                     if let text = SessionHistoryReader.answer(ClaudeTracker.text(of: message)) {
                         // The answer is all of the turn's last message with words.
                         let from = message["id"].nonEmptyString ?? uuid
@@ -820,6 +843,7 @@ public enum SessionHistoryReader {
                 if let text = answer(payload["last_agent_message"].string) {
                     turns[target].answer = text
                 }
+                turns[target].branchPoint = turn ?? turns[target].branchPoint
             case "turn_aborted":
                 _ = end(turn, .interrupted, at: at)
             case "token_count":

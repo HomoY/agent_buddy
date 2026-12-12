@@ -35,6 +35,8 @@ struct HistoryPage: View {
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
+                            // The list's scroll bar floats, as the panel's others do.
+                            .background(OverlayScroller())
                         ForEach(day.entries) { entry in
                             row(entry)
                         }
@@ -43,7 +45,8 @@ struct HistoryPage: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, Self.rowHeight)
-                .frame(height: min(
+                // Shorter where the panel has less room.
+                .frame(minHeight: 120, idealHeight: min(
                     CGFloat(days.count) * Self.headerHeight + CGFloat(model.archive.entries.count) * (Self.rowHeight + 4) + 8,
                     Self.maxHeight))
             }
@@ -111,7 +114,7 @@ struct ArchiveRow: View {
                 Button(action: jump) {
                     Image(systemName: "arrow.up.forward.app")
                         .uiFont(12)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Theme.accent)
                 }
                 .buttonStyle(.plain)
                 .help("Jump to where it runs")

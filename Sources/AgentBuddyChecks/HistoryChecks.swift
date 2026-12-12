@@ -292,6 +292,31 @@ func checkRemoteHistory() {
     } else {
         check(false, "the server's history reads: \(fetched)")
     }
+    // A prompt sent with a long selection (Agent Buddy's box sends up to 20,000
+    // characters of one): the server keeps it whole enough for the selection to
+    // come off first, so the prompt's own words stay.
+    let big = folder.appendingPathComponent("s-big.jsonl")
+    let selected = (1...400).map { "Line \($0) of Appendix D, with $\\alpha_{\($0)}$." }.joined(separator: "\n")
+    let asked = SelectionContext.block(text: selected, file: "/home/me/app/05_cat.tex", lines: 100...499, app: "VS Code", title: nil)
+        + "\n\nCheck the results in Appendix D"
+    let bigLines = [
+        jsonLine(["uuid": "u1", "type": "user", "timestamp": "2026-11-05T16:34:50.000Z", "sessionId": "s-big", "cwd": "/home/me/app",
+                  "parentUuid": NSNull(), "isSidechain": false, "message": ["role": "user", "content": asked]]),
+        jsonLine(["uuid": "a1", "type": "assistant", "timestamp": "2026-11-05T16:35:58.000Z", "sessionId": "s-big", "cwd": "/home/me/app",
+                  "parentUuid": "u1", "isSidechain": false,
+                  "message": ["role": "assistant", "model": "claude-fable-5", "stop_reason": "end_turn", "id": "msg_1",
+                              "content": [["type": "text", "text": "They hold."]]]]),
+    ]
+    try? bigLines.joined(separator: "\n").write(to: big, atomically: true, encoding: .utf8)
+    let bigRemote = RemoteHistory.fetch(host: "test", agent: .claude, path: big.path, sessionID: "s-big", transport: transport)
+    let bigHere = SessionHistoryReader.read(agent: .claude, path: big.path)
+    if case .success(let remote) = bigRemote, case .success(let here) = bigHere {
+        check(asked.count > 4000 && remote.turns.first?.text == "Check the results in Appendix D" && remote.turns.first?.selections.count == 1
+              && remote.turns == here.turns,
+              "a prompt sent with a long selection (\(asked.count) characters): its words and its selection, as on the Mac")
+    } else {
+        check(false, "a prompt with a long selection reads from the server: \(bigRemote)")
+    }
     let refused = RemoteHistory.fetch(host: "test", agent: .claude, path: secret.path, sessionID: "x", transport: transport)
     if case .failure(let error) = refused {
         check(error.message.contains("isn't there"), "a file outside the agents' logs isn't read")

@@ -198,8 +198,9 @@ struct SuggestionList: View {
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .windowBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.3)))
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.raised))
+        .overlay(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .floatingShadow()
         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
     }
 
@@ -221,7 +222,7 @@ struct SuggestionList: View {
         .foregroundStyle(chosen ? Color.white : Color.primary)
         .padding(.horizontal, 8)
         .frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 5).fill(chosen ? Color.accentColor : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 5).fill(chosen ? Theme.accent : Color.clear))
         .contentShape(Rectangle())
     }
 }

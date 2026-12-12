@@ -69,6 +69,12 @@ final class Tour: NSObject, NSApplicationDelegate {
         guard let defaults = UserDefaults(suiteName: scratch) else { return }
         // The signal shows what's previewed: no server is asked.
         ConnectionMonitor.shared.live = false
+        // Run from .build, which has no version of its own: the one being made (Support/Info.plist).
+        if Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") == nil,
+           let plist = NSDictionary(contentsOfFile: FileManager.default.currentDirectoryPath + "/Support/Info.plist"),
+           let version = plist["CFBundleShortVersionString"] as? String {
+            Updater.shared.currentOverride = version
+        }
         defaults.removePersistentDomain(forName: scratch)
         self.defaults = defaults
         let settings = AppSettings(defaults: defaults)
@@ -79,14 +85,14 @@ final class Tour: NSObject, NSApplicationDelegate {
         settings.reminderStyle = .both
         self.settings = settings
         let model = AppModel(settings: settings, notifier: Notifier())
-        model.preview(readings: sampleReadings())
-        model.preview(jobs: sampleJobs())
+        model.preview(readings: Self.sampleReadings())
+        model.preview(jobs: Self.sampleJobs())
         model.preview(codexResets: sampleForecast(announced: false))
-        model.preview(tokens: sampleTokens())
+        model.preview(tokens: Self.sampleTokens())
         model.preview(working: sampleWorking(), keepingAwake: true)
         model.preview(servers: ["gpu-box": .live, "build-server": .live])
-        model.preview(archive: sampleArchive())
-        model.jobUsage.preview(sampleUsageSessions())
+        model.preview(archive: Self.sampleArchive())
+        model.jobUsage.preview(Self.sampleUsageSessions())
         self.model = model
         SelectionWatcher.shared.preview(nil)
         SelectionWatcher.shared.preview(trusted: true, closedEditor: nil)
@@ -95,7 +101,9 @@ final class Tour: NSObject, NSApplicationDelegate {
         await agentWindows()
         await tokenUsage()
         await settingsTour()
+        await projectsTour()
         writeAll()
+        windowPictures()
         print("Wrote the tour to \(root.path)")
     }
 
@@ -108,7 +116,7 @@ final class Tour: NSObject, NSApplicationDelegate {
             shots.append(shot)
         }
         if let shot = await shot(column { PopoverView() }, background: false, mark: ["Resets in"], title: "Every limit, and when it resets",
-                                 detail: "Claude's week and each model's share of it, ChatGPT's Codex limits and Copilot's requests: how much is used, and when each one resets.") {
+                                 detail: "Claude's week (and where it went), each model's share of it and a dollar allowance, ChatGPT's Codex limits and Copilot's requests: how much is used, and when each one resets.") {
             shots.append(shot)
         }
         model.preview(codexResets: sampleForecast(announced: true))
@@ -144,11 +152,12 @@ final class Tour: NSObject, NSApplicationDelegate {
         // Opening one.
         var opening: [Shot] = []
         if let shot = await shot(column { PopoverView() }, background: false, mark: ["Finished jobs"], title: "Open an agent window",
-                                 detail: "Click a finished job, its reminder, or a window under Agent windows (the clock at the top).") {
+                                 detail: "Click a finished job, its reminder, or a window under Agent Windows in Agent Buddy's window.") {
             opening.append(shot)
         }
-        if let shot = await shot(HistoryPage().frame(width: 350), title: "Agent windows",
-                                 detail: "Every agent window with finished jobs, by day, kept for 90 days.") {
+        if let shot = await shot(AgentWindowsPage().frame(width: 530, height: 760).background(Theme.card), background: false,
+                                 title: "Agent Windows",
+                                 detail: "In Agent Buddy's window: every agent window with finished jobs, by day, kept for 90 days.") {
             opening.append(shot)
         }
         let first = details(through: "4")
@@ -222,6 +231,57 @@ final class Tour: NSObject, NSApplicationDelegate {
         await selections()
         await tree()
         await searching()
+        await newSession()
+    }
+
+    /// A new session: the New Session window, then its agent window before and after the first prompt.
+    private func newSession() async {
+        var shots: [Shot] = []
+        let picker = NewSessionModel()
+        let now = Date()
+        picker.preview([
+            WorkFolder(path: "/Users/me/shop", host: nil, agents: [.claude, .codex], lastUsed: now.addingTimeInterval(-900)),
+            WorkFolder(path: "/home/me/experiments/ab-test", host: "gpu-box", agents: [.codex], lastUsed: now.addingTimeInterval(-5400)),
+            WorkFolder(path: "/Users/me/papers/conversion", host: nil, agents: [.claude], lastUsed: now.addingTimeInterval(-26 * 3600)),
+            WorkFolder(path: "/Users/me/site", host: nil, agents: [.claude], lastUsed: now.addingTimeInterval(-3 * 86_400)),
+        ], servers: ["gpu-box"])
+        if let shot = await shot(NewSessionView(model: picker, start: { _, _, _ in }, cancel: {}).frame(width: 520, height: 380),
+                                 mark: ["shop", "Start"], title: "A new session, where you've worked",
+                                 detail: "✎ in the menu bar panel (or ⇧⌘N): the folders your agents worked in, here and on your servers, newest first.") {
+            shots.append(shot)
+        }
+        let fresh = SessionDetails(key: "claude||tour-new-session", info: WindowInfo(title: nil, project: nil, path: nil, finished: []),
+                                   fresh: SessionDetails.Fresh(folder: "/Users/me/shop", mode: "auto"))
+        if let fresh {
+            if let shot = await windowShot(fresh, mark: ["New Claude Code session"], title: "Its window, waiting for the first prompt",
+                                           detail: "Start opens an agent window there. ⌘N in an agent window, or ✎ in its title bar, begins one in its folder.") {
+                shots.append(shot)
+            }
+            fresh.didStart(.success(PromptSender.Started(agent: .claude, host: nil, pid: getpid(), log: "/dev/null", at: Date())),
+                           prompt: "Add a holdout group to the A/B report", attached: nil, fromBox: false, onSent: nil)
+            if let shot = await windowShot(fresh, mark: ["Sent from here"], title: "The first prompt begins it",
+                                           detail: "As claude or codex would in that folder. Then it's a session like any other: its answer, Jump to, Open here.") {
+                shots.append(shot)
+            }
+        }
+        // A branch: named as it's made, the session's history up to there, and a box whose prompts go to the copy alone.
+        var template = PromptSender.Request(agent: .claude, sessionID: "tour-shop", host: nil, folder: "/Users/me/shop", prompt: "", model: "opus",
+                                            permissionMode: "auto")
+        template.prompt = ""
+        let source = details(through: "4")
+        let line = source.history?.turns.first { $0.id == "2" }.map(source.line(through:)) ?? []
+        var taken = source.history
+        taken?.turns = line
+        let branch = SessionDetails(key: "claude||branch-tour", info: WindowInfo(title: nil, project: nil, path: nil, finished: []),
+                                    fresh: SessionDetails.Fresh(folder: "/Users/me/shop", mode: "auto",
+                                                                branchOf: SessionDetails.Branch(sessionID: "tour-shop", title: "Checkout test: is the new page better?",
+                                                                                                prompts: line.count, request: template, at: "tour-point-2",
+                                                                                                name: "Plots in Plotly", earlier: taken)))
+        if let branch, let shot = await windowShot(branch, mark: ["Begins here"], title: "Or branch a session",
+                                                   detail: "The branch icon on any prompt (or ✎ › Branch This Session, ⌥⌘N): name it, and it opens with the conversation up to there. The session itself stays as it is.") {
+            shots.append(shot)
+        }
+        write(shots, to: "2-agent-windows/new-session.gif")
     }
 
     private func messageBox() async {
@@ -290,8 +350,8 @@ final class Tour: NSObject, NSApplicationDelegate {
             shots.append(shot)
         }
         box.previewQueued(["Then plot the daily rates too.", "And put the result in the README."])
-        if let shot = await windowShot(box, mark: ["Queued"], title: "Send while it works",
-                                       detail: "What you send waits its turn above the box and goes when the answer's done (× takes it back). Codex opened here takes it into the answer.") {
+        if let shot = await windowShot(box, mark: ["Queued", "Send Now"], title: "Send while it works",
+                                       detail: "What you send waits its turn above the box and goes when the answer's done (× takes it back). Send Now stops what's under way and sends it at once; Codex opened here takes it into the answer.") {
             shots.append(shot)
         }
         box.previewQueued([])
@@ -325,18 +385,20 @@ final class Tour: NSObject, NSApplicationDelegate {
             shots.append(shot)
         }
         access = (true, "VS Code")
-        if let shot = await windowShot(window, mark: ["VS Code keeps what you select"], title: "VS Code",
-                                       detail: "VS Code shares what's selected only in its screen reader mode. The link switches it on while an agent window is open, after asking.") {
+        if let shot = await windowShot(window, mark: ["Install Agent Buddy's extension"], title: "VS Code",
+                                       detail: "VS Code keeps what's selected to itself: the link installs Agent Buddy's small extension, which tells it (no sounds), or lets Agent Buddy use VS Code's screen reader mode.") {
             shots.append(shot)
         }
-        if var shot = await alertShot(title: "VS Code asks first", detail: "Switch On, and close VS Code's one question about a screen reader (No stops it sharing). It goes back off when the last agent window closes.") {
+        if var shot = await alertShot(title: "Or its screen reader mode: Agent Buddy asks first", detail: "Switch On, and close VS Code's one question about a screen reader (No stops it sharing). It goes back off when the last agent window closes.") {
             shot.over = true
             shots.append(shot)
         }
         access = (true, nil)
+        VSCodeExtensionRow.preview = Self.sampleEditors
         if var shot = await shot(SettingsPage(tab: .general, suggestedServers: [], done: {}).frame(width: 350),
-                                 mark: ["Agent windows show what I select elsewhere", "and in VS Code"],
-                                 title: "Settings › General › Selections", detail: "Turn selections on or off, and VS Code's screen reader mode with them.") {
+                                 mark: ["Agent windows show what I select elsewhere", "Install Agent Buddy's Extension"],
+                                 title: "Settings › General › Selections",
+                                 detail: "Turn selections on or off; install Agent Buddy's extension in VS Code and its kin, or use VS Code's screen reader mode instead.") {
             shot.over = true
             shots.append(shot)
         }
@@ -410,7 +472,79 @@ final class Tour: NSObject, NSApplicationDelegate {
         write(shots, to: "3-token-usage/tokens.gif")
     }
 
+    /// Agent Buddy's window, each page whole, as PNGs: too wide for the GIFs'
+    /// canvas. From the samples (projects in a scratch folder, shown as ~).
+    private func windowPictures() {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("ab-tour-window-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let (newSessions, projects) = HubSelfTest.samples(in: work)
+        let home = ProjectsView.home
+        ProjectsView.home = work.path
+        defer { ProjectsView.home = home }
+        let state = HubState()
+        let folder = root.appendingPathComponent("6-window")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for page in HubPage.allCases {
+            state.page = page
+            let view = HubView(state: state, newSessions: newSessions, projects: projects, read: { _ in })
+                .environmentObject(model)
+                .environmentObject(settings)
+                .defaultAppStorage(defaults)
+            let name = page == .newSession ? "new-session" : page.rawValue
+            ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: page == .tokens ? 1180 : 760), to: folder.appendingPathComponent("\(name).png"))
+        }
+    }
+
+    /// The Projects window, from the samples its self-test uses (in a scratch
+    /// folder, shown as ~): the list, a project, and its instructions open.
+    private func projectsTour() async {
+        var shots: [Shot] = []
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("ab-tour-projects-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let (sessions, shop) = ProjectsSelfTest.samples(in: work)
+        let home = ProjectsView.home
+        ProjectsView.home = work.path
+        defer { ProjectsView.home = home }
+        let projects = ProjectsModel(defaults: defaults, cache: nil)
+        let shopID = Projects.id(folder: shop.path, host: nil)
+        projects.preview(sessions: sessions, notes: [
+            shopID: ProjectNote(name: "Shop", about: "The storefront: checkout, cart and the login flow.", starred: true),
+        ])
+        let width: CGFloat = 530
+        if let shot = await shot(ProjectsView(model: projects, actions: ProjectActions()).frame(width: width, height: 560).background(Theme.page), background: false,
+                                 mark: ["New Project"], title: "Projects",
+                                 detail: "Every folder Claude Code and Codex have worked in, here and on your servers, as Claude's projects are. Star, name, describe or hide them; New Project adds a folder.") {
+            shots.append(shot)
+        }
+        projects.open = shopID
+        if let shot = await shot(ProjectsView(model: projects, actions: ProjectActions()).frame(width: width, height: 1060).background(Theme.page), background: false,
+                                 mark: ["Start a session in"], title: "A project",
+                                 detail: "Type to start a session there, in Claude Code or Codex: its agent window opens with your prompt. Below, its sessions, newest first: click one to carry on.") {
+            shots.append(shot)
+        }
+        if let shot = await shot(ProjectsView(model: projects, actions: ProjectActions()).frame(width: width, height: 1060).background(Theme.page), background: false,
+                                 mark: ["Instructions", "Memory"], title: "Instructions and memory",
+                                 detail: "CLAUDE.md and AGENTS.md, what every session there is told, and what Claude Code remembers of the folder: click one to read and change it.") {
+            shots.append(shot)
+        }
+        if let file = Projects.instructions(in: shop.path).first,
+           let shot = await shot(ProjectFileEditor(file: file, done: {}).frame(width: width, height: 380), background: false,
+                                 mark: ["Save"], title: "Edited here",
+                                 detail: "Saved where the agents read it, as they start. One not made yet is made when you save it.") {
+            shots.append(shot)
+        }
+        projects.open = nil
+        write(shots, to: "5-projects/projects.gif")
+    }
+
+    /// The editors Settings shows Agent Buddy's extension for: samples, not this Mac's.
+    static let sampleEditors = [
+        VSCodeExtension.Editor(name: "VS Code", app: URL(fileURLWithPath: "/Applications/Visual Studio Code.app"), cli: nil, installed: true),
+        VSCodeExtension.Editor(name: "Cursor", app: URL(fileURLWithPath: "/Applications/Cursor.app"), cli: nil, installed: false),
+    ]
+
     private func settingsTour() async {
+        VSCodeExtensionRow.preview = Self.sampleEditors
         let servers = ["gpu-box", "build-server", "dev.example.org"]
         func page(_ tab: SettingsTab) -> some View {
             SettingsPage(tab: tab, suggestedServers: servers, done: {}).frame(width: 350)
@@ -418,7 +552,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         // General, and servers.
         var general: [Shot] = []
         if let shot = await shot(page(.general), mark: ["Agents to track"], title: "Settings › General",
-                                 detail: "The agents to track, selections, agent windows connecting as they open, what happens while agents work, and launch at login.") {
+                                 detail: "Updates first (untick to stay on this version), then the agents to track, selections, agent windows connecting as they open, what happens while agents work, and launch at login.") {
             general.append(shot)
         }
         if let shot = await shot(page(.servers), mark: ["gpu-box"], title: "Settings › Servers",
@@ -551,16 +685,23 @@ final class Tour: NSObject, NSApplicationDelegate {
         pin.frame = NSRect(x: 0, y: 0, width: 30, height: 28)
         let style = NSHostingView(rootView: AnyView(TextStyleButton().defaultAppStorage(defaults)))
         style.frame = NSRect(x: 0, y: 0, width: 36, height: 28)
-        for (view, side) in [(pin as NSView, NSLayoutConstraint.Attribute.left), (style, .right), (tabs.view, .right)] {
+        let compose = NSHostingView(rootView: AnyView(NewSessionButton(details: details, here: { _, _, _ in }, elsewhere: {})))
+        compose.frame = NSRect(x: 0, y: 0, width: 30, height: 28)
+        for (view, side) in [(pin as NSView, NSLayoutConstraint.Attribute.left), (style, .right), (compose, .right), (tabs.view, .right)] {
             let accessory = NSTitlebarAccessoryViewController()
             accessory.view = view
             accessory.layoutAttribute = side
             window.addTitlebarAccessoryViewController(accessory)
         }
         window.setContentSize(NSSize(width: SessionDetailsController.defaultSize.width, height: 760))
-        // Drawn, never seen: clear, and behind every other window.
+        // Drawn, never seen: clear, behind every other window, and not in the
+        // mouse's way; on a Retina screen, so it's drawn two pixels a point (off
+        // every screen, macOS draws it as the first screen does, perhaps one
+        // pixel a point).
         window.alphaValue = 0
-        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.ignoresMouseEvents = true
+        let sharpest = NSScreen.screens.max { $0.backingScaleFactor < $1.backingScaleFactor }
+        window.setFrameOrigin(sharpest.map { NSPoint(x: $0.frame.minX, y: $0.frame.minY) } ?? NSPoint(x: -20_000, y: -20_000))
         window.orderBack(nil)
         return window
     }
@@ -868,19 +1009,27 @@ final class Tour: NSObject, NSApplicationDelegate {
         start.addingTimeInterval(minutes * 60)
     }
 
-    private func sampleReadings() -> [Agent: AgentReading] {
+    private static func day(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        return formatter.string(from: date)
+    }
+
+    static func sampleReadings() -> [Agent: AgentReading] {
         let now = Date()
         return [
             .claude: AgentReading(agent: .claude, windows: [
                 UsageWindow(id: "claude.weekly", kind: .weekly, title: "Weekly · All models", usedPercent: 38,
-                            resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600), windowSeconds: 7 * 86400),
+                            resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600), windowSeconds: 7 * 86400, detail: "Claude Code 34%, Cowork 4%"),
                 UsageWindow(id: "claude.weekly.fable", kind: .weeklyModel, title: "Weekly · Fable", usedPercent: 22,
                             resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600), windowSeconds: 7 * 86400, detail: "Up to 50% of your week"),
+                UsageWindow(id: "claude.dollars.sample", kind: .other, title: "Dollar allowance", usedPercent: 41,
+                            resetsAt: now.addingTimeInterval(2 * 86400 + 7 * 3600), detail: "$41 of $100 used \u{00B7} $59 left"),
             ], plan: "Ultra"),
             .codex: AgentReading(agent: .codex, windows: [
                 UsageWindow(id: "codex.codex.primary", kind: .weekly, title: "Weekly limit", usedPercent: 48,
                             resetsAt: now.addingTimeInterval(4 * 86400 + 2 * 3600), windowSeconds: 7 * 86400),
-            ], plan: "Pro", notes: ["1 free limit reset available in Codex"]),
+            ], plan: "Pro", notes: ["1 free limit reset available in Codex (it expires \(Self.day(now.addingTimeInterval(9 * 86400))))"]),
             .copilot: AgentReading(agent: .copilot, windows: [
                 UsageWindow(id: "copilot.premium_interactions", kind: .monthly, title: "Premium requests", usedPercent: 27,
                             resetsAt: Calendar.current.date(byAdding: .day, value: 9, to: now), detail: "81 / 300 requests"),
@@ -900,7 +1049,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         return forecast
     }
 
-    private func sampleJobs() -> [JobEvent] {
+    static func sampleJobs() -> [JobEvent] {
         let now = Date()
         func job(_ id: String, _ agent: Agent, _ outcome: JobEvent.Outcome, _ session: String, _ title: String, _ project: String,
                  _ ago: Double, _ minutes: Double, server: String? = nil, summary: String? = nil) -> JobEvent {
@@ -918,9 +1067,9 @@ final class Tour: NSObject, NSApplicationDelegate {
         ]
     }
 
-    private func sampleArchive() -> SessionArchive {
+    static func sampleArchive() -> SessionArchive {
         var archive = SessionArchive()
-        for job in sampleJobs() {
+        for job in Self.sampleJobs() {
             archive.record(job)
         }
         for (index, (agent, title, project)) in [
@@ -946,7 +1095,7 @@ final class Tour: NSObject, NSApplicationDelegate {
     }
 
     /// 30 days of tokens: Claude most days, Codex often, Copilot and Gemini now and then.
-    private func sampleTokens() -> [TokenEntry] {
+    static func sampleTokens() -> [TokenEntry] {
         var entries: [TokenEntry] = []
         let day = Calendar.current.startOfDay(for: Date())
         for back in 0..<30 {
@@ -990,7 +1139,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         return entries
     }
 
-    private func sampleUsageSessions() -> [UsageSession] {
+    static func sampleUsageSessions() -> [UsageSession] {
         let now = Date()
         func turn(_ id: String, _ text: String, _ ago: Double, _ minutes: Double, _ usage: [ModelTokens]) -> PromptTurn {
             PromptTurn(id: id, text: text, askedAt: now.addingTimeInterval(-ago * 3600), parent: nil, answer: "Done.",
@@ -1040,6 +1189,10 @@ final class Tour: NSObject, NSApplicationDelegate {
             PromptTurn(id: "5", text: "Add a test for the z-score, and fix the pooled rate in stats.py.", askedAt: at(120), parent: "4",
                        answer: "Fixed the pooled rate in `z_test()`: all 9 tests pass.", endedAt: at(124), outcome: .completed, usage: usage),
         ]
+        // Each ended turn can be branched from, as a real log says where.
+        for index in turns.indices where turns[index].endedAt != nil {
+            turns[index].branchPoint = "tour-answer-\(turns[index].id)"
+        }
         if withSelection, let index = turns.firstIndex(where: { $0.id == "5" }) {
             turns[index].selections = [PromptSelection(source: "stats.py, lines 12\u{2013}14",
                                                        text: "    p_a, p_b = x_a / n_a, x_b / n_b\n    pooled = (x_a + x_b) / (n_a + n_b)\n    se = sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))")]

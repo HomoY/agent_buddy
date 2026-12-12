@@ -27,9 +27,11 @@ struct GlassBackground: View {
 
     var body: some View {
         if picture {
-            Color(nsColor: .windowBackgroundColor).opacity(0.8)
+            Theme.page.opacity(0.8)
         } else {
+            // Warm, as the page is.
             FrostedGlass()
+                .overlay(Theme.page.opacity(0.45))
         }
     }
 }

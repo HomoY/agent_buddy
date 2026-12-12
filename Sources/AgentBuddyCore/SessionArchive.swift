@@ -19,6 +19,8 @@ public struct SessionArchive: Codable, Equatable, Sendable {
         public var sessionID: String
         public var title: String?
         public var project: String?
+        /// The folder it worked in, whole: "/home/me/app" (learned once its log is read).
+        public var folder: String?
         public var transcriptPath: String?
         /// Its finished jobs, oldest first (the latest 100).
         public var jobs: [Job]
@@ -52,7 +54,7 @@ public struct SessionArchive: Codable, Equatable, Sendable {
         let key = JobWindow.key(job)
         var entry = entry(key) ?? Entry(
             key: key, agent: job.agent, source: job.source, sessionID: job.sessionID, title: nil, project: nil,
-            transcriptPath: nil, jobs: [])
+            folder: nil, transcriptPath: nil, jobs: [])
         let newest = entry.jobs.isEmpty || job.finishedAt >= entry.lastFinished
         if newest || entry.title == nil {
             entry.title = job.title ?? entry.title
@@ -79,11 +81,12 @@ public struct SessionArchive: Codable, Equatable, Sendable {
     /// Fills in what a window's entry lacks, from its session log once read.
     /// Returns whether anything changed.
     @discardableResult
-    public mutating func learn(_ key: String, title: String?, project: String?, path: String?) -> Bool {
+    public mutating func learn(_ key: String, title: String?, project: String?, path: String?, folder: String? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.key == key }) else { return false }
         let before = entries[index]
         entries[index].title = entries[index].title ?? title
         entries[index].project = entries[index].project ?? project
+        entries[index].folder = folder ?? entries[index].folder
         entries[index].transcriptPath = entries[index].transcriptPath ?? path
         return entries[index] != before
     }

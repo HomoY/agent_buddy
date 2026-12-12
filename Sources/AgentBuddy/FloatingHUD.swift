@@ -57,14 +57,16 @@ struct FloatingHUDView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 6)
                     .frame(minWidth: 22, minHeight: 22)
-                    .background(Capsule().fill(Color.blue))
+                    .background(Capsule().fill(Theme.accent))
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        // A warm white card over the blur behind it.
+        .background(RoundedRectangle(cornerRadius: FloatingHUDController.cornerRadius, style: .continuous).fill(Theme.card.opacity(0.78)))
         .overlay(
             RoundedRectangle(cornerRadius: FloatingHUDController.cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12)))
+                .strokeBorder(Theme.border, lineWidth: 1))
         .fixedSize()
     }
 }
@@ -72,7 +74,8 @@ struct FloatingHUDView: View {
 /// The panel's content: a translucent rounded background with the numbers on
 /// top. It takes every click itself, so the panel can be dragged or clicked.
 final class DragHostView: NSView {
-    var onClick: (() -> Void)?
+    /// A click without a drag, and which of a quick run it is (2: a double click).
+    var onClick: ((Int) -> Void)?
     var onMoved: (() -> Void)?
     var onMenu: ((NSEvent) -> Void)?
     /// Where the pointer is, in screen coordinates (replaced in the self-test).
@@ -94,7 +97,7 @@ final class DragHostView: NSView {
         content.autoresizingMask = [.width, .height]
         addSubview(effect)
         addSubview(content)
-        toolTip = "Drag to move. Click for details. Right-click for options."
+        toolTip = "Click for your limits and tokens; double-click for Agent Buddy's window. Drag to move; right-click for options."
     }
 
     @available(*, unavailable)
@@ -136,7 +139,7 @@ final class DragHostView: NSView {
             NSCursor.pop()
             onMoved?()
         } else {
-            onClick?()
+            onClick?(event.clickCount)
         }
     }
 
@@ -182,6 +185,10 @@ final class FloatingHUDController: NSObject {
     private var resizeWatch: AnyCancellable?
     /// Called by "Hide Floating Panel".
     var onHide: (() -> Void)?
+    /// A double click, or "Open Agent Buddy": Agent Buddy's window.
+    var onOpenHub: (() -> Void)?
+    /// One click: the details (after a moment, for a second click); two: Agent Buddy's window.
+    private let clicks = ClickSorter()
 
     init(model: AppModel, popover: PopoverController) {
         self.model = model
@@ -213,7 +220,13 @@ final class FloatingHUDController: NSObject {
             .sink { [weak self] _ in
                 Task { @MainActor in self?.refit() }
             }
-        dragView.onClick = { [weak self] in self?.toggleDetails() }
+        clicks.single = { [weak self] in self?.toggleDetails() }
+        clicks.double = { [weak self] in self?.onOpenHub?() }
+        clicks.undoSingle = { [weak self] in
+            guard let self else { return }
+            self.popover.close(ifAnchoredTo: self.dragView)
+        }
+        dragView.onClick = { [weak self] count in self?.clicks.click(count: count) }
         dragView.onMoved = { [weak self] in self?.finishMove() }
         dragView.onMenu = { [weak self] event in self?.showMenu(event) }
     }
@@ -323,6 +336,7 @@ final class FloatingHUDController: NSObject {
         let menu = NSMenu()
         for (title, action) in [
             ("Show Details", #selector(menuShowDetails)),
+            ("Open Agent Buddy", #selector(menuOpenHub)),
             ("Hide Floating Panel", #selector(menuHide)),
         ] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -338,6 +352,10 @@ final class FloatingHUDController: NSObject {
 
     @objc private func menuShowDetails() {
         showDetails()
+    }
+
+    @objc private func menuOpenHub() {
+        onOpenHub?()
     }
 
     @objc private func menuHide() {

@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import AgentBuddyCore
-import AgentBuddyRemoteKit
 
 /// What the reminders remember between launches, so nothing reminds twice.
 struct ReminderMemory: Codable {
@@ -161,13 +160,15 @@ final class AppModel: ObservableObject {
 
     let settings: AppSettings
     let notifier: Notifier
-    /// Reminders and the status, to the iPhone and Apple Watch.
-    let phone: PhoneLink
     /// Redraws the menu bar.
     var onChange: (() -> Void)?
     /// Opens an agent window's history; jumps to where it runs.
     var onShowWindow: ((_ key: String, _ info: WindowInfo, _ focus: String?) -> Void)?
     var onJumpWindow: ((_ key: String, _ info: WindowInfo) -> Void)?
+    /// The New Session window, asked for from the panel.
+    var onNewSession: (() -> Void)?
+    /// Opens Agent Buddy's window, at a page (nil: the one shown last).
+    var onHub: ((HubPage?) -> Void)?
     /// A job finished in an agent window: its key.
     var onJobFinished: ((_ key: String) -> Void)?
     /// Every agent window that finished a job, kept when the list is cleared.
@@ -193,14 +194,12 @@ final class AppModel: ObservableObject {
     private var refreshTimer: Timer?
     private var clockTimer: Timer?
     private var resetTimer: Timer?
-    private var tokenTimer: Timer?
     private var subscriptions: Set<AnyCancellable> = []
     private var wakeObserver: NSObjectProtocol?
 
     init(settings: AppSettings, notifier: Notifier) {
         self.settings = settings
         self.notifier = notifier
-        phone = PhoneLink(settings: settings)
         jobs = JobHistory.load()
         archive = ArchiveStore.load()
         // Jobs listed before the archive existed are kept in it too.
@@ -215,6 +214,8 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
+        // Which model each of Claude Code's aliases means now ("fable": Fable 5.2), for the message box's menu.
+        Task.detached(priority: .utility) { ClaudeModels.learn() }
         let everyRead = UserDefaults.standard.bool(forKey: "debugWatcher")
         watcher.debugLog = { message in
             if everyRead || !message.hasPrefix("read ") {
@@ -250,16 +251,6 @@ final class AppModel: ObservableObject {
         }
         workingTimer?.tolerance = 3
         importLogOnce()
-        notifier.forward = { [weak self] reminder in self?.phone.send(reminder) }
-        phone.makeSnapshot = { [weak self] in self?.remoteSnapshot() }
-        phone.start()
-        // Agent Buddy Remote shows token totals: count them now and then, not only
-        // while the statistics page is open (servers at most every half hour).
-        tokenTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.countTokensForPhone() }
-        }
-        tokenTimer?.tolerance = 60
-        countTokensForPhone()
         refreshAll(force: true)
         scheduleRefreshTimer()
         clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -366,8 +357,7 @@ final class AppModel: ObservableObject {
         guard settings.notifyCodexResets, Date().timeIntervalSince(at) < 3 * 3600 else { return }
         let body = "OpenAI reset everyone's Codex usage limits at \(Format.clock(at, now: Date())). Data: codex-reset.com"
         notifier.post(
-            id: "codex-global-reset-\(Int(at.timeIntervalSince1970))", title: "Codex limits reset", body: body, agent: .codex,
-            phone: PhoneReminder(title: "Codex limits reset", details: [body], tags: ["arrows_counterclockwise"]))
+            id: "codex-global-reset-\(Int(at.timeIntervalSince1970))", title: "Codex limits reset", body: body, agent: .codex)
     }
 
     func refresh(_ agent: Agent, manual: Bool = false, force: Bool = false) {
@@ -408,7 +398,6 @@ final class AppModel: ObservableObject {
         case .failure(let error):
             errors[agent] = error.localizedDescription
         }
-        phone.statusChanged()
         onChange?()
     }
 
@@ -427,7 +416,6 @@ final class AppModel: ObservableObject {
         readings[reading.agent] = merged
         errors[reading.agent] = nil
         evaluate(merged)
-        phone.statusChanged()
         onChange?()
     }
 
@@ -501,8 +489,7 @@ final class AppModel: ObservableObject {
         }
         notifier.post(
             id: "claude-session-reset-\(Int(pending.resetsAt.timeIntervalSince1970))",
-            title: "Claude session reset", body: body, agent: .claude,
-            phone: PhoneReminder(title: "Claude session reset", details: [body], tags: ["arrows_counterclockwise"]))
+            title: "Claude session reset", body: body, agent: .claude)
     }
 
     private func postLimitWarning(_ agent: Agent, _ window: UsageWindow, level: Double) {
@@ -517,12 +504,10 @@ final class AppModel: ObservableObject {
             }
             memory.lastLimitNotice[agent.rawValue] = now
             let title = "\(name) used up"
-            notifier.post(id: id, title: title, body: reset, agent: agent,
-                          phone: PhoneReminder(title: title, details: [reset], tags: ["no_entry"], priority: 4))
+            notifier.post(id: id, title: title, body: reset, agent: agent)
         } else {
             let title = "\(name) at \(Int(window.usedPercent.rounded()))%"
-            notifier.post(id: id, title: title, body: reset, agent: agent,
-                          phone: PhoneReminder(title: title, details: [reset], tags: ["warning"]))
+            notifier.post(id: id, title: title, body: reset, agent: agent)
         }
     }
 
@@ -564,7 +549,6 @@ final class AppModel: ObservableObject {
                 notifier.postWindow(window, includeSummary: settings.showSummaries)
             }
         }
-        phone.statusChanged()
         // A finished turn moves the numbers; Codex reports its own live.
         if job.agent != .codex {
             Task { @MainActor [weak self] in
@@ -675,7 +659,6 @@ final class AppModel: ObservableObject {
         guard let localEntries else { return }
         let hosts = Set(settings.remoteHosts)
         tokenEntries = localEntries + remoteEntries.filter { hosts.contains($0.key) }.flatMap(\.value)
-        phone.statusChanged()
     }
 
     private func finishCounting() {
@@ -688,7 +671,6 @@ final class AppModel: ObservableObject {
         notifier.removeDelivered([id])
         jobs.removeAll { $0.id == id }
         JobHistory.save(jobs)
-        phone.statusChanged(urgent: true)
         onChange?()
     }
 
@@ -702,7 +684,6 @@ final class AppModel: ObservableObject {
         notifier.removeDelivered(["window-\(key)"] + jobs.filter { JobWindow.key($0) == key }.map(\.id))
         jobs.removeAll { JobWindow.key($0) == key }
         JobHistory.save(jobs)
-        phone.statusChanged(urgent: true)
         onChange?()
     }
 
@@ -711,7 +692,6 @@ final class AppModel: ObservableObject {
         notifier.removeDelivered(jobs.map(\.id) + jobWindows.map { "window-\($0.key)" })
         jobs = []
         JobHistory.save(jobs)
-        phone.statusChanged(urgent: true)
         onChange?()
     }
 
@@ -795,10 +775,22 @@ final class AppModel: ObservableObject {
     }
 
     private func setWorking(_ working: [WorkingSession]) {
+        let now = Date()
+        stoppedHere = stoppedHere.filter { now.timeIntervalSince($0.value) < WorkingRule.quietWithProcess }
+        let working = WorkingRule.without(working, stopped: stoppedHere)
         if working != self.working {
             self.working = working
         }
         applyWorking()
+    }
+
+    /// Sessions whose prompt sent from Agent Buddy it stopped, and when.
+    private var stoppedHere: [String: Date] = [:]
+
+    /// A prompt sent from here, stopped: its session isn't at work any more, unless it writes more.
+    func stoppedHere(_ key: String) {
+        stoppedHere[key] = Date()
+        setWorking(working)
     }
 
     /// Keeps the Mac awake, and the lock screen's list, as the settings say.
@@ -842,7 +834,7 @@ final class AppModel: ObservableObject {
         jobUsage.update(key: key, source: archive.entry(key)?.source, history: history)
         let title = history.title ?? history.turns.first.map { String(($0.text.split(separator: "\n").first ?? "").prefix(80)) }
         let project = history.cwd.map { URL(fileURLWithPath: $0).lastPathComponent }
-        if archive.learn(key, title: title, project: project, path: history.logPath) {
+        if archive.learn(key, title: title, project: project, path: history.logPath, folder: history.cwd) {
             ArchiveStore.save(archive)
         }
     }
@@ -922,71 +914,6 @@ final class AppModel: ObservableObject {
     /// Shows windows without saving them (snapshots only).
     func preview(archive: SessionArchive) {
         self.archive = archive
-    }
-
-    // MARK: - Agent Buddy Remote
-
-    private func countTokensForPhone() {
-        guard settings.phonePairing != nil, settings.phoneShareStatus else { return }
-        refreshTokens(serverSpacing: 1800)
-    }
-
-    /// What Agent Buddy Remote on the iPhone and Apple Watch shows: the limits as
-    /// on the cards, the finished jobs by agent window, and the token totals.
-    func remoteSnapshot(at now: Date = Date()) -> RemoteSnapshot {
-        let agents = settings.trackedAgents.map { agent -> RemoteSnapshot.AgentUsage in
-            let reading = readings[agent]
-            let main = Set(reading?.menuWindows.map(\.id) ?? [])
-            let limits = (reading?.windows ?? []).map { window in
-                RemoteSnapshot.Limit(
-                    id: window.id, title: window.title, short: Self.shortName(window),
-                    percent: window.percent(at: now).rounded(),
-                    // To the minute, so a reset time read a second later isn't news.
-                    resetsAt: window.resetsAt.map { Date(timeIntervalSince1970: ($0.timeIntervalSince1970 / 60).rounded() * 60) },
-                    main: main.contains(window.id))
-            }
-            // A reader's error can name local paths; only a plain one goes.
-            let problem = reading == nil ? errors[agent].map { error in
-                error.contains("/") || error.count > 120 ? "Agent Buddy couldn't read these limits." : error
-            } : nil
-            return RemoteSnapshot.AgentUsage(
-                agent: agent.rawValue, name: agent.displayName, plan: reading?.plan, limits: limits, problem: problem)
-        }
-        let windows = jobWindows
-        let finished = windows.prefix(12).map { window -> RemoteSnapshot.FinishedWindow in
-            let job = window.latest
-            let detail = PushComposer.message(
-                identifying: Notifier.identifying(job), details: Notifier.details(job), summary: job.summary,
-                includeTitles: settings.phoneIncludeTitles, includeSummaries: settings.phoneIncludeSummaries)
-            return RemoteSnapshot.FinishedWindow(
-                id: ReminderTag.window(window.key), agent: job.agent.rawValue,
-                headline: PushComposer.headline(client: job.agent.clientName, count: window.count, outcome: job.outcome.rawValue),
-                detail: String(detail.prefix(160)), count: window.count, outcome: job.outcome.rawValue,
-                finishedAt: job.finishedAt)
-        }
-        let tokens = tokenEntries.map { entries in
-            RemoteSnapshot.Tokens(
-                today: TokenStatistics.summary(entries, period: .day, now: now).total.total,
-                week: TokenStatistics.summary(entries, period: .week, now: now).total.total,
-                month: TokenStatistics.summary(entries, period: .month, now: now).total.total)
-        }
-        // The Mac's name often holds yours: it goes only with names allowed.
-        return RemoteSnapshot(
-            at: now, mac: settings.phoneIncludeTitles ? PhoneLink.macName : "your Mac", agents: agents,
-            windows: Array(finished), windowCount: windows.count, tokens: tokens)
-    }
-
-    /// A limit's name on Apple Watch: "5h", "Week", "Opus", "Month".
-    static func shortName(_ window: UsageWindow) -> String {
-        switch window.kind {
-        case .session: return "5h"
-        case .weekly: return "Week"
-        case .monthly: return window.id == "copilot.premium_interactions" ? "Month" : String(window.title.prefix(5))
-        case .weeklyModel:
-            return window.title.components(separatedBy: "· ").last.map { String($0.prefix(6)) } ?? "Week"
-        case .other:
-            return String(window.title.prefix(5))
-        }
     }
 
     // MARK: - The menu bar

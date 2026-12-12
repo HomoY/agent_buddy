@@ -50,6 +50,16 @@ public struct WorkingSession: Identifiable, Equatable, Sendable {
 /// Which sessions in a turn still count as working: a turn that was cut off
 /// (the agent quit or crashed mid-turn) never logs its end.
 public enum WorkingRule {
+    /// Without the sessions Agent Buddy stopped itself (a prompt it sent, Stopped):
+    /// the agent ended without writing its turn's end, so the log alone would keep
+    /// it at work until quiet. Work written after the stop counts again.
+    public static func without(_ sessions: [WorkingSession], stopped: [String: Date]) -> [WorkingSession] {
+        sessions.filter { session in
+            guard let at = stopped[session.id] else { return true }
+            return session.lastWork > at.addingTimeInterval(5)
+        }
+    }
+
     /// Quiet this long, a turn counts as over…
     public static let quiet: TimeInterval = 20 * 60
     /// …unless the agent's process is still running there (a long build or test

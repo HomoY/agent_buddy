@@ -7,6 +7,8 @@ import SwiftUI
 final class PopoverController {
     private let popover = NSPopover()
     private let model: AppModel
+    /// Its page, and how tall it may be.
+    let state = PopoverState()
     /// The view the popover points at: the menu bar item or the floating panel.
     private weak var anchor: NSView?
     /// Light or dark as chosen, changed while it's open too.
@@ -14,7 +16,7 @@ final class PopoverController {
 
     init(model: AppModel) {
         self.model = model
-        let host = NSHostingController(rootView: PopoverView().environmentObject(model).environmentObject(model.settings).displayStyled())
+        let host = NSHostingController(rootView: PopoverView(state: state).environmentObject(model).environmentObject(model.settings).displayStyled())
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
         popover.behavior = .transient
@@ -25,6 +27,8 @@ final class PopoverController {
     }
 
     var isShown: Bool { popover.isShown }
+    /// The popover's own window, while it's shown.
+    var window: NSWindow? { popover.contentViewController?.view.window }
 
     func toggle(from view: NSView) {
         if popover.isShown {
@@ -34,13 +38,32 @@ final class PopoverController {
         }
     }
 
-    func show(from view: NSView) {
+    /// - Parameter activate: Agent Buddy made the active app, so the popover takes the keyboard (not in its self-test).
+    func show(from view: NSView, activate: Bool = true) {
         guard !popover.isShown, view.window != nil else { return }
         anchor = view
         model.popoverOpened()
-        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        let (edge, room) = Self.side(for: view)
+        state.room = room
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
+        guard activate else { return }
         NSApp.activate(ignoringOtherApps: true)
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    /// Below what it points at, as tall as fits there; above it when there's
+    /// more room above (the floating panel near the foot of the screen). It
+    /// stays on that side as its pages change: none is taller than fits there.
+    static func side(for view: NSView) -> (edge: NSRectEdge, room: CGFloat) {
+        guard let window = view.window, let area = (window.screen ?? NSScreen.main)?.visibleFrame else {
+            return (.minY, .infinity)
+        }
+        let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
+        // The arrow, the shadow and a margin from the screen's edge.
+        let chrome: CGFloat = 40
+        let below = rect.minY - area.minY - chrome
+        let above = area.maxY - rect.maxY - chrome
+        return below >= 480 || below >= above ? (.minY, max(below, 240)) : (.maxY, max(above, 240))
     }
 
     func close() {

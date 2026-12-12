@@ -1,6 +1,5 @@
 import AppKit
 import AgentBuddyCore
-import AgentBuddyRemoteKit
 import UserNotifications
 
 enum NotificationStatus {
@@ -81,19 +80,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Also sends each reminder to the iPhone and Apple Watch, when set.
-    var forward: ((PhoneReminder) -> Void)?
-
     /// Shows a reminder the chosen way. When macOS notifications are off, the
     /// on-screen card shows it instead, so a reminder is never lost. A reminder
     /// with the same `id` replaces the one before it; `thread` stacks reminders
-    /// of one agent window together in Notification Center. `phone` is how it
-    /// reads on the iPhone (by default, the title and body).
-    func post(
-        id: String, title: String, subtitle: String? = nil, body: String, agent: Agent? = nil, thread: String? = nil,
-        phone: PhoneReminder? = nil
-    ) {
-        forward?(phone ?? PhoneReminder(title: title, details: [subtitle, body].compactMap { $0 }, tags: ["bell"]))
+    /// of one agent window together in Notification Center.
+    func post(id: String, title: String, subtitle: String? = nil, body: String, agent: Agent? = nil, thread: String? = nil) {
         status { [weak self] status in
             guard let self else { return }
             let style = self.style()
@@ -112,7 +103,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// A quiet status for the lock screen: a macOS notification only (no card,
-    /// no sound, not to the iPhone), replacing the one with the same id. A Focus
+    /// no sound), replacing the one with the same id. A Focus
     /// that doesn't allow Agent Buddy still silences it; macOS doesn't tell us.
     func postStatus(id: String, title: String, body: String) {
         status { [weak self] status in
@@ -168,7 +159,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// if wanted, its last words. Each new job replaces the window's reminder.
     func postWindow(_ window: JobWindow, includeSummary: Bool) {
         let job = window.latest
-        let title = PushComposer.headline(client: job.agent.clientName, count: window.count, outcome: job.outcome.rawValue)
+        let title = Self.headline(client: job.agent.clientName, count: window.count, outcome: job.outcome)
         var facts: [String] = []
         if job.title != nil, let project = job.project {
             facts.append(project)
@@ -185,33 +176,17 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             body = job.outcome == .completed ? "Your job is done." : "Open the agent to see what happened."
         }
         post(id: "window-\(window.key)", title: title, subtitle: job.title ?? job.project, body: body,
-             agent: job.agent, thread: window.key, phone: Self.phoneReminder(for: window))
+             agent: job.agent, thread: window.key)
     }
 
-    /// An agent window's reminder as it goes to the iPhone: tagged with the
-    /// window, so Agent Buddy Remote folds its reminders into one row.
-    static func phoneReminder(for window: JobWindow) -> PhoneReminder {
-        let job = window.latest
-        return PhoneReminder(
-            title: PushComposer.headline(client: job.agent.clientName, count: window.count, outcome: job.outcome.rawValue),
-            identifying: identifying(job), details: details(job), summary: job.summary,
-            tags: ReminderTag.forWindow(key: window.key, agent: job.agent.rawValue, count: window.count, outcome: job.outcome.rawValue),
-            priority: job.outcome == .limited ? 4 : 3)
-    }
-
-    /// The job's name, its folder and its server: what says which job it was.
-    static func identifying(_ job: JobEvent) -> [String] {
-        var parts: [String] = []
-        if let name = job.title ?? job.project {
-            parts.append(name)
+    /// A window's reminder's title: "Claude Code job finished", "Codex · 3 jobs
+    /// finished", or what stopped it.
+    static func headline(client: String, count: Int, outcome: JobEvent.Outcome) -> String {
+        switch outcome {
+        case .failed: return "\(client) job stopped with an error"
+        case .limited: return "\(client) hit a usage limit"
+        default: return count > 1 ? "\(client) · \(count) jobs finished" : "\(client) job finished"
         }
-        if job.title != nil, let project = job.project {
-            parts.append(project)
-        }
-        if let source = job.source {
-            parts.append("on \(source)")
-        }
-        return parts
     }
 
     /// What's safe to say anywhere: how long it took.

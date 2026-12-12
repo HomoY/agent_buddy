@@ -221,6 +221,127 @@ func checkPromptSenderRuns() {
     var outside = there
     outside.log = home.appendingPathComponent("notes.log").path
     check(PromptSender.status(outside, transport: transport) == .failed("that send isn't Agent Buddy's"), "it reads back only its own logs")
+    // A new session there: no log to look for first; a folder that isn't there, said so.
+    var fresh = remote
+    fresh.sessionID = "s-new"
+    fresh.isNew = true
+    fresh.prompt = "Begin"
+    try? manager.removeItem(at: seen)
+    if case .success(let begun) = PromptSender.start(fresh, transport: transport) {
+        check(waitForSend(begun, transport: transport) == .finished && seenRun()?.arguments.prefix(3) == ["-p", "--session-id", "s-new"],
+              "a new session begins there, with the id it's given: \(seenRun()?.arguments.prefix(3).joined(separator: " ") ?? "-")")
+    } else {
+        check(false, "a new session begins there: \(PromptSender.start(fresh, transport: transport))")
+    }
+    var nowhere = fresh
+    nowhere.folder = scratch.appendingPathComponent("missing").path
+    if case .failure(let problem) = PromptSender.start(nowhere, transport: transport) {
+        check(problem.message.contains("there's no folder"), "a new session's folder that isn't there: \(problem.message)")
+    } else {
+        check(false, "a new session's folder that isn't there isn't begun")
+    }
+    // A new Codex session: its id, from Codex's first line, here and there.
+    let codexStub = bin.appendingPathComponent("codex")
+    try? """
+    #!/bin/sh
+    cat > /dev/null
+    echo '{"type":"thread.started","thread_id":"th-new-1"}'
+    echo '{"type":"turn.started"}'
+    echo '{"type":"turn.completed","usage":{}}'
+    """.write(to: codexStub, atomically: true, encoding: .utf8)
+    try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codexStub.path)
+    var codexFresh = PromptSender.Request(agent: .codex, sessionID: "new-1a2b3c4d", host: nil, folder: work.path, prompt: "Begin")
+    codexFresh.isNew = true
+    if case .success(let begun) = PromptSender.start(codexFresh, executable: codexStub, logs: logs) {
+        check(waitForSend(begun) == .finished && PromptSender.newSession(begun) == "th-new-1", "a new Codex session's id, read from its first line here")
+    } else {
+        check(false, "a new Codex session begins here")
+    }
+    codexFresh.host = "test"
+    if case .success(let begun) = PromptSender.start(codexFresh, transport: transport) {
+        check(waitForSend(begun, transport: transport) == .finished && PromptSender.newSession(begun, transport: transport) == "th-new-1",
+              "and as on a server")
+    } else {
+        check(false, "a new Codex session begins there: \(PromptSender.start(codexFresh, transport: transport))")
+    }
+    // A branch: Claude Code says the new session's id in its first line, here and there.
+    let forking = bin.appendingPathComponent("claude-fork")
+    try? """
+    #!/bin/sh
+    { pwd -P; printf '%s\\n' "$@"; echo ---; cat; } > '\(seen.path)'
+    echo '{"type":"system","subtype":"init","session_id":"b0b0b0b0-branch","tools":["Bash"]}'
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"b0b0b0b0-branch"}'
+    """.write(to: forking, atomically: true, encoding: .utf8)
+    try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: forking.path)
+    var branch = PromptSender.Request(agent: .claude, sessionID: "s-1", host: nil, folder: work.path, prompt: "The other way")
+    branch.fork = true
+    if case .success(let begun) = PromptSender.start(branch, executable: forking, logs: logs) {
+        check(waitForSend(begun) == .finished && PromptSender.newSession(begun) == "b0b0b0b0-branch"
+              && seenRun()?.arguments.prefix(4) == ["-p", "--resume", "s-1", "--fork-session"],
+              "a branch begins here, its id read from its first line")
+    } else {
+        check(false, "a branch begins here")
+    }
+    try? manager.removeItem(at: stub)
+    try? manager.copyItem(at: forking, to: stub)
+    var branchThere = remote
+    branchThere.fork = true
+    if case .success(let begun) = PromptSender.start(branchThere, transport: transport) {
+        check(waitForSend(begun, transport: transport) == .finished && PromptSender.newSession(begun, transport: transport) == "b0b0b0b0-branch",
+              "and as on a server")
+    } else {
+        check(false, "a branch begins there: \(PromptSender.start(branchThere, transport: transport))")
+    }
+    // A named branch: Claude Code's --name, left out for one too old to know it (as its --help says).
+    let naming = bin.appendingPathComponent("claude-naming")
+    try? """
+    #!/bin/sh
+    if [ "$1" = "--help" ]; then echo '  -n, --name <name>   Set a display name for this session'; exit 0; fi
+    { pwd -P; printf '%s\\n' "$@"; echo ---; cat; } > '\(seen.path)'
+    echo '{"type":"system","subtype":"session_title_changed","title":"x","session_id":"b1b1b1b1-named"}'
+    echo '{"type":"system","subtype":"init","session_id":"b1b1b1b1-named","tools":["Bash"]}'
+    """.write(to: naming, atomically: true, encoding: .utf8)
+    try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: naming.path)
+    var named = branch
+    named.name = "Try the cache\nfirst"
+    if case .success(let plan) = PromptSender.plan(named) {
+        check(plan.arguments.suffix(2) == ["--name", "Try the cache first"], "a branch's name goes with its first prompt, on one line")
+    }
+    if case .success(let begun) = PromptSender.start(named, executable: naming, logs: logs) {
+        check(waitForSend(begun) == .finished && PromptSender.newSession(begun) == "b1b1b1b1-named"
+              && seenRun()?.arguments.suffix(2) == ["--name", "Try the cache first"],
+              "a named branch begins here (its id read past the line saying its name)")
+    } else {
+        check(false, "a named branch begins here")
+    }
+    if case .success(let begun) = PromptSender.start(named, executable: forking, logs: logs) {
+        check(waitForSend(begun) == .finished && seenRun()?.arguments.contains("--name") == false
+              && seenRun()?.arguments.prefix(4) == ["-p", "--resume", "s-1", "--fork-session"],
+              "a Claude Code that doesn't know --name: the branch, unnamed")
+    } else {
+        check(false, "a branch begins here without its name")
+    }
+    var namedThere = branchThere
+    namedThere.name = "Try the cache"
+    if case .success(let begun) = PromptSender.start(namedThere, transport: transport) {
+        check(waitForSend(begun, transport: transport) == .finished && seenRun()?.arguments.contains("--name") == false,
+              "and on a server whose Claude Code doesn't")
+    } else {
+        check(false, "an unnamed branch begins there")
+    }
+    try? manager.removeItem(at: stub)
+    try? manager.copyItem(at: naming, to: stub)
+    if case .success(let begun) = PromptSender.start(namedThere, transport: transport) {
+        check(waitForSend(begun, transport: transport) == .finished && seenRun()?.arguments.suffix(2) == ["--name", "Try the cache"]
+              && PromptSender.newSession(begun, transport: transport) == "b1b1b1b1-named",
+              "on a server whose Claude Code knows it: named")
+    } else {
+        check(false, "a named branch begins there")
+    }
+    // The stand-in that waits, back for Stop.
+    try? manager.removeItem(at: stub)
+    try? script.write(to: stub, atomically: true, encoding: .utf8)
+    try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
     var slowThere = remote
     slowThere.prompt = "SLOW there"
     if case .success(let slowly) = PromptSender.start(slowThere, transport: transport) {
@@ -296,7 +417,54 @@ func checkSendOptions() {
 
     // Names, and files Codex would split.
     check(ClaudeModels.name("claude-opus-5-5") == "Opus 5.5" && ClaudeModels.name("claude-sonnet-4-5-20250929") == "Sonnet 4.5"
-          && ClaudeModels.name("opus") == "Opus" && ClaudeModels.name("gpt-6") == "gpt-6", "Claude's models by their names")
+          && ClaudeModels.name("claude-3-5-sonnet-20241022") == "Sonnet 3.5" && ClaudeModels.name("claude-opus-4-20250514") == "Opus 4"
+          && ClaudeModels.name("gpt-6") == "gpt-6", "Claude's models by their names")
+    check(ClaudeModels.name("fable") == "Fable 5.2" && ClaudeModels.name("opus") == "Opus 5.5" && ClaudeModels.name("opus[1m]") == "Opus 5.5"
+          && ClaudeModels.name("haiku") == "Haiku 5.5", "an alias by the model it stands for: \(ClaudeModels.name("fable"))")
+    check(ClaudeModels.same("opus", "claude-opus-5-5") && ClaudeModels.same("opus[1m]", "claude-opus-5-5")
+          && !ClaudeModels.same("fable", "claude-fable-5-1") && !ClaudeModels.same("opus", nil),
+          "an alias and its model are one; an older model isn't the latest")
+    // What the aliases mean, from Claude Code's own table in its program (a stand-in here), once a version.
+    let models = FileManager.default.temporaryDirectory.appendingPathComponent("ab-models-\(getpid())")
+    try? FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: models) }
+    let program = models.appendingPathComponent("claude")
+    func writeProgram(_ table: String) {
+        try? Data(("#!/bin/sh\n" + String(repeating: "x", count: 4096) + "var Q={best:\"opus\",latest_per_family:{" + table
+                   + "},alias_migration:{}};\n").utf8).write(to: program)
+    }
+    writeProgram(#"fable:"claude-fable-5-3",opus:"claude-opus-5-5",sonnet:"claude-sonnet-5-5",haiku:"claude-haiku-5-5",evil:"rm -rf""#)
+    let read = ClaudeModels.learn(program: program, catalog: nil, keptIn: models)
+    check(read?["fable"] == "claude-fable-5-3" && read?["evil"] == nil && ClaudeModels.name("fable") == "Fable 5.3"
+          && FileManager.default.fileExists(atPath: models.appendingPathComponent("models-claude.json").path),
+          "a newer Claude Code's table: its aliases' models, kept for that version")
+    try? FileManager.default.removeItem(at: program)
+    let again = ClaudeModels.learn(program: program, catalog: nil, keptIn: models)
+    writeProgram(#"fable:"claude-fable-5-2",opus:"claude-opus-5-5",sonnet:"claude-sonnet-5-5",haiku:"claude-haiku-5-5""#)
+    try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: program.path)
+    let updated = ClaudeModels.learn(program: program, catalog: nil, keptIn: models)
+    check(again == nil && updated?["fable"] == "claude-fable-5-2" && ClaudeModels.name("fable") == "Fable 5.2",
+          "another version: read again")
+    // A newer Claude Code's catalog, fetched for the account: its aliases' models, before the program's table.
+    let catalogs = models.appendingPathComponent("model-catalog")
+    try? FileManager.default.createDirectory(at: catalogs, withIntermediateDirectories: true)
+    try? Data(#"{"version":2,"catalog":{"config":{"provider_alias_targets":{"fable":{"default":"claude-fable-5-4","per_provider":{"gateway":"claude-fable-5"}},"opus":{"default":"claude-opus-5-5"},"evil":{"default":"rm -rf"}}}}}"#.utf8)
+        .write(to: catalogs.appendingPathComponent("acct-cc.json"))
+    try? Data(#"{"catalog":{"config":{"models":[]}}}"#.utf8).write(to: catalogs.appendingPathComponent("acct-cc.badges.json"))
+    let fetched = ClaudeModels.learn(program: program, catalog: catalogs, keptIn: models)
+    check(fetched == ["fable": "claude-fable-5-4", "opus": "claude-opus-5-5"] && ClaudeModels.name("fable") == "Fable 5.4"
+          && ClaudeModels.name("sonnet") == "Sonnet 5.5", "the catalog Claude Code fetched: its aliases' models first, the rest as known")
+    ClaudeModels.learn(program: program, catalog: nil, keptIn: models)
+    // The Claude Code here, if there is one: its table read as Agent Buddy reads it at launch.
+    if let installed = Executables.find("claude") {
+        let started = Date()
+        let real = ClaudeModels.learn(program: installed, keptIn: models)
+        defer { ClaudeModels.learn(program: program, catalog: nil, keptIn: models) }
+        let took = Date().timeIntervalSince(started)
+        print("  The Claude Code here: \(real.map { $0.sorted { $0.key < $1.key }.map { "\($0.key) \(ClaudeModels.name($0.value))" }.joined(separator: ", ") } ?? "nothing read") (\(String(format: "%.2f", took)) s)")
+        check(real.map { $0["fable"]?.hasPrefix("claude-fable-") == true && $0["opus"]?.hasPrefix("claude-opus-") == true } ?? false,
+              "the Claude Code here says: \(real.map { $0.sorted { $0.key < $1.key }.map { "\($0.key) \(ClaudeModels.name($0.value))" }.joined(separator: ", ") } ?? "nothing") (\(String(format: "%.2f", took)) s)")
+    }
     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ab-files-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: scratch) }

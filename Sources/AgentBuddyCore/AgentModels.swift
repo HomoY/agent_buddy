@@ -8,17 +8,142 @@ public enum ClaudeModels {
     public static let choices = ["fable", "opus", "sonnet", "haiku"]
     public static let efforts = ["low", "medium", "high", "xhigh", "max"]
 
-    /// "claude-opus-5-5" → "Opus 5.5"; "opus" → "Opus"; anything else as it is.
+    /// What each alias means, as the Claude Code Agent Buddy was made beside said it.
+    static let builtIn = ["fable": "claude-fable-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"]
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var told: [String: String]?
+
+    /// What each alias means now ("fable" → "claude-fable-5-2"): as the Claude
+    /// Code here says (`learn`), else as Agent Buddy knows.
+    public static var latest: [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return builtIn.merging(told ?? [:]) { _, new in new }
+    }
+
+    /// The model an alias stands for ("opus[1m]" too); any other as it is.
+    public static func resolved(_ model: String) -> String {
+        let base = model.hasSuffix("[1m]") ? String(model.dropLast(4)) : model
+        return latest[base] ?? model
+    }
+
+    /// Whether two names are one model: an alias and the model it stands for.
+    public static func same(_ first: String?, _ second: String?) -> Bool {
+        guard let first, let second else { return first == second }
+        return first == second || resolved(first) == resolved(second)
+    }
+
+    /// "claude-opus-5-5" → "Opus 5.5"; "fable" → the model it stands for, "Fable
+    /// 5.2"; "claude-3-5-sonnet-20241022" → "Sonnet 3.5"; anything else as it is.
     public static func name(_ model: String) -> String {
-        if let alias = choices.first(where: { $0 == model }) {
-            return alias.prefix(1).uppercased() + alias.dropFirst()
+        let base = model.hasSuffix("[1m]") ? String(model.dropLast(4)) : model
+        if choices.contains(base) {
+            let named = name(resolved(base))
+            return named.hasPrefix("claude-") ? base.prefix(1).uppercased() + base.dropFirst() : named
         }
-        let parts = model.split(separator: "-")
+        let parts = base.split(separator: "-")
         guard parts.count >= 3, parts[0] == "claude" else { return model }
-        let family = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
-        // The version: the numbers after the family, up to a date if there is one.
-        let version = parts.dropFirst(2).prefix { $0.count <= 2 && $0.allSatisfy(\.isNumber) }
+        let isVersion = { (part: Substring) in part.count <= 2 && part.allSatisfy(\.isNumber) }
+        // Older ids put the version first: claude-3-5-sonnet.
+        let familyIndex = parts.dropFirst().firstIndex { !isVersion($0) } ?? 1
+        let family = parts[familyIndex].prefix(1).uppercased() + parts[familyIndex].dropFirst()
+        let version = familyIndex == 1 ? Array(parts.dropFirst(2).prefix(while: isVersion)) : Array(parts[1..<familyIndex])
         return version.isEmpty ? family : "\(family) \(version.joined(separator: "."))"
+    }
+
+    /// Where Claude Code keeps the model catalog it fetched for your account.
+    public static var catalogFolder: URL {
+        Environment.claudeConfigDir.appendingPathComponent("cache/model-catalog", isDirectory: true)
+    }
+
+    /// What the aliases mean to the Claude Code here: the model catalog it last
+    /// fetched for your account (`provider_alias_targets`), or, from a Claude Code
+    /// before that catalog, its own table of the latest of each family
+    /// (`latest_per_family`), read from its program (no prompt, no connection) once
+    /// a version and kept, with the program's size and date, in `models-claude.json`.
+    /// Blocking: a moment, the first time for a version.
+    @discardableResult
+    public static func learn(program: URL? = Executables.find("claude"), catalog: URL? = catalogFolder,
+                             keptIn folder: URL = Environment.workDirectory) -> [String: String]? {
+        if let catalog, let found = catalogTable(in: catalog) {
+            lock.lock()
+            told = found
+            lock.unlock()
+            return found
+        }
+        guard let program = program?.resolvingSymlinksInPath(),
+              let facts = try? FileManager.default.attributesOfItem(atPath: program.path),
+              let size = (facts[.size] as? NSNumber)?.intValue, let date = facts[.modificationDate] as? Date
+        else { return nil }
+        let kept = folder.appendingPathComponent("models-claude.json")
+        let stamp = "\(program.path)|\(size)|\(Int(date.timeIntervalSince1970))"
+        var found: [String: String]?
+        if let data = try? Data(contentsOf: kept), let saved = try? JSONDecoder().decode([String: [String: String]].self, from: data),
+           saved["stamp"]?["of"] == stamp {
+            found = saved["latest"]
+        } else if let read = table(in: program) {
+            found = read
+            let saved = ["stamp": ["of": stamp], "latest": read]
+            if let data = try? JSONEncoder().encode(saved) {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? data.write(to: kept, options: .atomic)
+            }
+        }
+        guard let found, !found.isEmpty else { return nil }
+        lock.lock()
+        told = found
+        lock.unlock()
+        return found
+    }
+
+    /// The aliases' models in the newest catalog Claude Code fetched:
+    /// `catalog.config.provider_alias_targets.fable.default` is "claude-fable-5-2".
+    static func catalogTable(in folder: URL) -> [String: String]? {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let catalogs = files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".badges.json") }
+            .sorted { first, second in
+                let a = (try? first.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                let b = (try? second.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return a > b
+            }
+        for file in catalogs {
+            guard let data = try? Data(contentsOf: file),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let config = (root["catalog"] as? [String: Any])?["config"] as? [String: Any],
+                  let targets = config["provider_alias_targets"] as? [String: Any]
+            else { continue }
+            var table: [String: String] = [:]
+            for alias in choices {
+                if let model = (targets[alias] as? [String: Any])?["default"] as? String, model.hasPrefix("claude-"),
+                   model.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) {
+                    table[alias] = model
+                }
+            }
+            if !table.isEmpty {
+                return table
+            }
+        }
+        return nil
+    }
+
+    /// `latest_per_family:{fable:"claude-fable-5-2",opus:"claude-opus-5-5",…}`, as Claude Code's program has it.
+    static func table(in program: URL) -> [String: String]? {
+        guard let data = try? Data(contentsOf: program, options: .alwaysMapped),
+              let start = data.range(of: Data("latest_per_family:{".utf8)) ?? data.range(of: Data("\"latest_per_family\":{".utf8))
+        else { return nil }
+        let rest = data[start.upperBound..<min(data.endIndex, start.upperBound + 600)]
+        guard let end = rest.firstIndex(of: UInt8(ascii: "}")) else { return nil }
+        let text = String(decoding: rest[rest.startIndex..<end], as: UTF8.self)
+        var table: [String: String] = [:]
+        for pair in text.split(separator: ",") {
+            let sides = pair.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) }
+            guard sides.count == 2, choices.contains(sides[0]), sides[1].hasPrefix("claude-"),
+                  sides[1].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" })
+            else { continue }
+            table[sides[0]] = sides[1]
+        }
+        return table.isEmpty ? nil : table
     }
 }
 

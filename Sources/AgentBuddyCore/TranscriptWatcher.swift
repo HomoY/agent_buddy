@@ -72,12 +72,16 @@ public final class TranscriptWatcher {
         /// When the turn under way began, and the latest work in it (this Mac's clock).
         var workingSince: Date?
         var lastWork: Date?
+        /// When the log was made (on this Mac; nil for a server's): a turn that
+        /// finished before is a copy of another session's (a branch of it).
+        let created: Date?
 
-        init(path: String, tracker: SessionTracker, offset: UInt64, firstSeen: Date) {
+        init(path: String, tracker: SessionTracker, offset: UInt64, firstSeen: Date, created: Date? = nil) {
             self.path = path
             self.tracker = tracker
             self.offset = offset
             self.firstSeen = firstSeen
+            self.created = created
             skipPartialLine = offset > 0
         }
     }
@@ -279,7 +283,8 @@ public final class TranscriptWatcher {
             tracker.prime(firstLine: first)
         }
         debugLog?("open \(agent.rawValue) \(URL(fileURLWithPath: path).lastPathComponent) size \(size) from \(start)")
-        return WatchedFile(path: path, tracker: tracker, offset: start, firstSeen: Date())
+        let created = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        return WatchedFile(path: path, tracker: tracker, offset: start, firstSeen: Date(), created: created)
     }
 
     private func read(_ file: WatchedFile) {
@@ -360,6 +365,14 @@ public final class TranscriptWatcher {
             }
             file.pending = nil
         case .finished(let event):
+            // A log on this Mac that appeared while watching, with a turn that finished
+            // before it was made: a branch's copy of the session it came from, not news.
+            // (A server's logs say nothing of when they were made: a reconnection's
+            // jobs missed meanwhile mustn't be taken for copies.)
+            if let made = file.created, Self.copied(event.finishedAt, madeAt: made, seen: file.firstSeen, watching: startedAt) {
+                debugLog?("copied \(event.id): it finished before its log was made")
+                return
+            }
             let fresh = isFresh(event.finishedAt, file)
             debugLog?("finished \(event.id) at \(event.finishedAt) fresh \(fresh) (started \(startedAt), first seen \(file.firstSeen))")
             guard fresh else {
@@ -430,6 +443,12 @@ public final class TranscriptWatcher {
 
     /// A line is news when it was written after this app started, around when
     /// its file was first seen, and within the last five minutes.
+    /// Whether a turn is a copy: it finished before its log was made, and the log
+    /// appeared while the watcher watched (one there before may hold jobs missed while it didn't).
+    public static func copied(_ finished: Date, madeAt made: Date, seen: Date, watching started: Date) -> Bool {
+        seen > started.addingTimeInterval(30) && finished < made.addingTimeInterval(-2)
+    }
+
     private func isFresh(_ stamped: Date, _ file: WatchedFile) -> Bool {
         guard requireFreshEvents else { return true }
         // A server's lines carry its clock; compare them by this Mac's.

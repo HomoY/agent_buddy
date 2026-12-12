@@ -54,142 +54,181 @@ func openFocusSettings() {
 
 func usageColor(_ percent: Double) -> Color {
     switch Severity(percent: percent) {
-    case .normal: return .green
-    case .warning: return .orange
-    case .critical: return .red
+    case .normal: return Theme.success
+    case .warning: return Theme.warning
+    case .critical: return Theme.danger
     }
 }
 
+/// The page the panel shows, and how tall it may be: kept by its controller,
+/// which opens it.
+@MainActor
+final class PopoverState: ObservableObject {
+    @Published var page: PopoverView.Page = .usage
+    /// The most it can be and still fit on the side of what it points at that it
+    /// opened on. Taller, macOS moves it to another side (beside the floating
+    /// panel, lower down), and back as pages change: so a page taller than this scrolls.
+    @Published var room: CGFloat = .infinity
+}
+
+/// The panel a click on the floating panel (or the menu bar icon) opens: the
+/// limits, and the tokens. Everything else is in Agent Buddy's window, which a
+/// double click on the floating panel opens, or the ⧉ here.
 struct PopoverView: View {
     enum Page {
         case usage
         case statistics
-        case history
-        case settings
     }
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
-    @State private var page: Page = .usage
+    @ObservedObject var state: PopoverState
     @SwiftUI.Environment(\.displayTextScale) private var textScale
+
+    /// - Parameter state: its controller's; none, a page of its own (the tour's pictures).
+    @MainActor
+    init(state: PopoverState? = nil) {
+        self.state = state ?? PopoverState()
+    }
+
+    private var page: Page {
+        get { state.page }
+        nonmutating set { state.page = newValue }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            if page == .settings {
-                SettingsPage(scrolls: true) { page = .usage }
-            } else if page == .statistics {
-                StatisticsPage()
-            } else if page == .history {
-                HistoryPage()
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    // While the menu bar shows a number, the finished jobs come first.
-                    if !model.jobWindows.isEmpty {
-                        JobsSection()
-                    }
-                    if settings.trackedAgents.isEmpty {
-                        Text("No agents are tracked. Turn some on in Settings.")
-                            .uiFont(12)
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(settings.trackedAgents) { agent in
-                        AgentCard(agent: agent)
-                    }
-                    if model.jobWindows.isEmpty {
-                        JobsSection()
-                    }
+            // Each page as tall as it is, up to the room there is: then the page scrolls.
+            if page == .statistics {
+                ScrollView {
+                    StatisticsPage()
+                        .background(OverlayScroller())
                 }
-                .padding(12)
+            } else {
+                ScrollView {
+                    usage
+                        .background(OverlayScroller())
+                }
             }
             Divider()
             footer
         }
         // Wider with bigger text.
         .frame(width: 350 * min(max(textScale, 1), 1.3))
+        .frame(maxHeight: state.room)
+        .background(Theme.page)
+    }
+
+    private var usage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // A new version to install, or a crash to report.
+            UpdateBanner(updater: Updater.shared)
+            // While the menu bar shows a number, the finished jobs come first.
+            if !model.jobWindows.isEmpty {
+                JobsSection()
+            }
+            if settings.trackedAgents.isEmpty {
+                Text("No agents are tracked. Turn some on in Agent Buddy's window \u{203A} Settings.")
+                    .uiFont(12)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(settings.trackedAgents) { agent in
+                AgentCard(agent: agent)
+            }
+            if model.jobWindows.isEmpty {
+                JobsSection()
+            }
+        }
+        .padding(12)
     }
 
     private var title: String {
         switch page {
         case .usage: return "Agent Buddy"
         case .statistics: return "Token usage"
-        case .history: return "Agent windows"
-        case .settings: return "Settings"
         }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(nsImage: AppSymbol.image(size: 18))
-                .foregroundStyle(.secondary)
+            if page == .usage {
+                Image(nsImage: AppSymbol.image(size: 18))
+                    .foregroundStyle(Theme.text)
+            } else {
+                backButton
+            }
             Text(title)
-                .uiFont(14, weight: .semibold)
-            Spacer()
-            switch page {
-            case .usage:
-                Button {
-                    settings.showFloatingPanel.toggle()
-                } label: {
-                    Image(systemName: settings.showFloatingPanel ? "pip.fill" : "pip")
+                .uiFont(14.5, weight: .bold)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .fixedSize()
+            Spacer(minLength: 4)
+            HStack(spacing: 1) {
+                switch page {
+                case .usage:
+                    Button {
+                        page = .statistics
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                    }
+                    .buttonStyle(IconButton())
+                    .help("Token usage today, this week and this month")
+                    Button {
+                        model.refreshAll(manual: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(IconButton())
+                    .help("Refresh now")
+                    .disabled(!model.refreshing.isEmpty)
+                    Button {
+                        settings.showFloatingPanel.toggle()
+                    } label: {
+                        Image(systemName: settings.showFloatingPanel ? "pip.fill" : "pip")
+                    }
+                    .buttonStyle(IconButton())
+                    .help(settings.showFloatingPanel ? "Hide the floating panel" : "Show the floating panel")
+                    hubButton(nil, help: "Open Agent Buddy: new sessions, projects, token usage, agent windows and settings (or double-click the floating panel)")
+                case .statistics:
+                    Button {
+                        model.refreshTokens(force: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(IconButton())
+                    .help("Count again now")
+                    .disabled(model.countingTokens)
+                    hubButton(.tokens, help: "More in Agent Buddy's window: by project, the biggest jobs, every model")
                 }
-                .buttonStyle(.borderless)
-                .help(settings.showFloatingPanel ? "Hide the floating panel" : "Show the floating panel")
-                Button {
-                    page = .history
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .buttonStyle(.borderless)
-                .help("Every agent window with finished jobs, kept after you clear the list")
-                Button {
-                    page = .statistics
-                } label: {
-                    Image(systemName: "chart.bar.xaxis")
-                }
-                .buttonStyle(.borderless)
-                .help("Token usage by day, week and month")
-                Button {
-                    model.refreshAll(manual: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.borderless)
-                .help("Refresh now")
-                .disabled(!model.refreshing.isEmpty)
-                Button {
-                    page = .settings
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .buttonStyle(.borderless)
-                .help("Settings")
-            case .statistics:
-                Button {
-                    model.refreshTokens(force: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.borderless)
-                .help("Count again now")
-                .disabled(model.countingTokens)
-                backButton
-            case .history, .settings:
-                backButton
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
     }
 
+    /// Agent Buddy's window, at a page (else the one shown last).
+    private func hubButton(_ page: HubPage?, help: String) -> some View {
+        Button {
+            model.onHub?(page)
+        } label: {
+            Image(systemName: "macwindow")
+        }
+        .buttonStyle(IconButton())
+        .help(help)
+    }
+
+    /// Back to the limits: an arrow, where the app's symbol is on that page.
     private var backButton: some View {
         Button {
             page = .usage
         } label: {
-            Image(systemName: "xmark")
+            Image(systemName: "arrow.left")
         }
-        .buttonStyle(.borderless)
-        .help("Back")
+        .buttonStyle(IconButton())
+        .keyboardShortcut("[", modifiers: .command)
+        .help("Back (\u{2318}[)")
     }
 
     private var footer: some View {
@@ -200,6 +239,9 @@ struct PopoverView: View {
                 Text("Reading your limits…")
             }
             Spacer()
+            Button("Report a Bug") { Updater.shared.reportBug() }
+                .buttonStyle(.borderless)
+                .help("A new issue on GitHub, filled in with your Mac's and Agent Buddy's versions, for you to read and send")
             Button("Quit") { NSApp.terminate(nil) }
                 .buttonStyle(.borderless)
         }
@@ -244,8 +286,8 @@ struct AgentCard: View {
             HStack(spacing: 8) {
                 AgentMark(agent: agent)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(agent.displayName).uiFont(13, weight: .semibold)
-                    Text(caption(reading)).uiFont(10).foregroundStyle(.secondary)
+                    Text(agent.displayName).uiFont(13.5, weight: .bold).foregroundStyle(Theme.text)
+                    Text(caption(reading)).uiFont(10.5).foregroundStyle(Theme.text3)
                 }
                 Spacer()
                 if model.refreshing.contains(agent) {
@@ -253,10 +295,11 @@ struct AgentCard: View {
                 }
                 if let plan = reading?.plan {
                     Text(plan)
-                        .uiFont(10, weight: .medium)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .uiFont(10, weight: .semibold)
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.fill))
                 }
             }
             if let reading {
@@ -282,8 +325,8 @@ struct AgentCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+        .padding(13)
+        .card(radius: 14)
     }
 }
 
@@ -296,16 +339,30 @@ struct WindowRow: View {
         let color = usageColor(percent)
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
-                Text(window.title).uiFont(12)
+                Text(window.title).uiFont(12).foregroundStyle(Theme.text2)
                 Spacer()
                 Text("\(Int(percent.rounded()))%")
-                    .uiFont(12, weight: .semibold, digits: true)
-                    .foregroundColor(Severity(percent: percent) == .normal ? .primary : color)
+                    .uiFont(12.5, weight: .bold, digits: true)
+                    .foregroundColor(Severity(percent: percent) == .normal ? Theme.text : color)
             }
             UsageBar(fraction: percent / 100, color: color)
             let line = Format.resetLine(window, now: now)
             if !line.isEmpty {
-                Text(line).uiFont(10).foregroundStyle(.secondary)
+                // On one line when it fits, else the detail (where the week went) under the reset.
+                ViewThatFits(in: .horizontal) {
+                    Text(line).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        let reset = Format.resetLine(window, now: now, detail: false)
+                        if !reset.isEmpty {
+                            Text(reset)
+                        }
+                        if let detail = window.detail {
+                            Text(detail).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .uiFont(10)
+                .foregroundStyle(Theme.text3)
             }
         }
     }
@@ -319,13 +376,13 @@ struct UsageBar: View {
         GeometryReader { geometry in
             let clamped = min(max(fraction, 0), 1)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.1))
+                Capsule().fill(Theme.fill)
                 Capsule()
-                    .fill(color.gradient)
-                    .frame(width: clamped > 0 ? max(geometry.size.width * clamped, 5) : 0)
+                    .fill(color)
+                    .frame(width: clamped > 0 ? max(geometry.size.width * clamped, 6) : 0)
             }
         }
-        .frame(height: 6)
+        .frame(height: 7)
     }
 }
 
@@ -355,32 +412,30 @@ struct JobsSection: View {
                 list(windows)
             }
         }
-        .padding(.horizontal, windows.isEmpty ? 2 : 10)
-        .padding(.vertical, windows.isEmpty ? 0 : 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(windows.isEmpty ? Color.clear : Color.blue.opacity(0.08)))
+        .padding(.horizontal, windows.isEmpty ? 2 : 13)
+        .padding(.vertical, windows.isEmpty ? 0 : 12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(windows.isEmpty ? Color.clear : Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(windows.isEmpty ? Color.clear : Theme.border, lineWidth: 1))
     }
 
     private func header(_ windows: [JobWindow]) -> some View {
         HStack(spacing: 6) {
             Text("Finished jobs")
-                .uiFont(11, weight: .semibold)
-                .foregroundStyle(windows.isEmpty ? .secondary : .primary)
+                .uiFont(12, weight: .bold)
+                .foregroundStyle(windows.isEmpty ? Theme.text3 : Theme.text)
             if let count = MenuBarRenderer.badgeText(windows.count) {
                 Text(count)
                     .uiFont(10, weight: .bold, digits: true)
                     .foregroundColor(.white)
                     .padding(.horizontal, 5)
                     .frame(minWidth: 18, minHeight: 18)
-                    .background(Capsule().fill(Color.blue))
+                    .background(Capsule().fill(Theme.accent))
                     .help("Agent windows with finished jobs")
             }
             Spacer()
             if !windows.isEmpty {
                 Button("Clear") { model.clearJobs() }
-                    .buttonStyle(.borderless)
-                    .uiFont(11)
+                    .buttonStyle(QuietButton(small: true))
                     .help("Clear the list and the number in the menu bar")
             }
         }
@@ -487,7 +542,7 @@ struct JobWindowRow: View {
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 5)
                                 .frame(minWidth: 15, minHeight: 15)
-                                .background(Capsule().fill(Color.blue))
+                                .background(Capsule().fill(Theme.accent))
                         }
                     }
                     Text(facts)
@@ -572,9 +627,9 @@ struct JobWindowRow: View {
 
     static func color(_ outcome: JobEvent.Outcome) -> Color {
         switch outcome {
-        case .completed: return .green
-        case .failed: return .red
-        case .limited: return .orange
+        case .completed: return Theme.success
+        case .failed: return Theme.danger
+        case .limited: return Theme.warning
         }
     }
 }
@@ -584,6 +639,7 @@ struct SettingsGroup<Content: View>: View {
     let title: String
     let note: String?
     let content: Content
+    @SwiftUI.Environment(\.roomySettings) private var roomy
 
     init(_ title: String, note: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -592,20 +648,57 @@ struct SettingsGroup<Content: View>: View {
     }
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 7) {
+        if roomy {
+            roomyBody
+        } else {
+            panelBody
+        }
+    }
+
+    /// In Agent Buddy's window, as Typeless lays out its settings: the title
+    /// and what it's about above the card, the card's rows with air between them.
+    private var roomyBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .uiFont(14.5, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                if let note {
+                    Text(note)
+                        .uiFont(12)
+                        .foregroundStyle(Theme.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.leading, 2)
+            VStack(alignment: .leading, spacing: 14) {
+                content
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(radius: 14)
+        }
+    }
+
+    private var panelBody: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .uiFont(12, weight: .bold)
+                .foregroundStyle(Theme.text)
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 8) {
                 content
                 if let note {
                     Text(note)
                         .uiFont(10.5)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(5)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text(title).uiFont(11.5, weight: .semibold)
+            .card()
         }
     }
 }
@@ -637,7 +730,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case reminders
     case appearance
-    case phone
     case servers
 
     var id: String { rawValue }
@@ -647,7 +739,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .reminders: return "Reminders"
         case .appearance: return "Appearance"
-        case .phone: return "iPhone"
         case .servers: return "Servers"
         }
     }
@@ -657,17 +748,15 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .reminders: return "bell"
         case .appearance: return "textformat.size"
-        case .phone: return "iphone"
         case .servers: return "server.rack"
         }
     }
 
     var help: String {
         switch self {
-        case .general: return "Agents to track, selections, while agents work, and startup"
+        case .general: return "Updates, agents to track, selections, while agents work, and startup"
         case .reminders: return "Which reminders come, and how"
         case .appearance: return "Light or dark, transparency, the menu bar and floating panel, and text sizes"
-        case .phone: return "Reminders on your iPhone and Apple Watch, and Agent Buddy Remote"
         case .servers: return "Agents on your servers, over SSH"
         }
     }
@@ -682,20 +771,20 @@ struct SettingsPage: View {
     @ObservedObject private var selections = SelectionWatcher.shared
     @State private var newHost = ""
     @State private var tab: SettingsTab
-    /// The snapshot mode draws the iPhone set-up steps open.
-    var phoneSetupOpen = false
     /// Scrolled within the popover's height; the snapshot draws a tab whole.
     var scrolls = false
+    /// A page of Agent Buddy's window: its title, the tabs, and the tab scrolling, no Done.
+    var inHub = false
     let done: () -> Void
 
     /// The servers suggested, for the tour's pictures (not those from your SSH, Zed and VS Code).
     var suggestedServers: [String]?
 
-    init(tab: SettingsTab = .general, phoneSetupOpen: Bool = false, scrolls: Bool = false, suggestedServers: [String]? = nil,
+    init(tab: SettingsTab = .general, scrolls: Bool = false, inHub: Bool = false, suggestedServers: [String]? = nil,
          done: @escaping () -> Void) {
         _tab = State(initialValue: tab)
-        self.phoneSetupOpen = phoneSetupOpen
         self.scrolls = scrolls
+        self.inHub = inHub
         self.suggestedServers = suggestedServers
         _suggestedHosts = State(initialValue: suggestedServers ?? [])
         self.done = done
@@ -761,31 +850,72 @@ struct SettingsPage: View {
     }
 
     var body: some View {
+        Group {
+            if inHub {
+                hubBody
+            } else {
+                panelBody
+            }
+        }
+        .toggleStyle(.checkbox)
+        .uiFont(inHub ? 13 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// In Agent Buddy's window: the title, the tabs, and the tab in a column as wide as reads well.
+    private var hubBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HubHeader(title: "Settings", detail: tab.help)
+            tabs
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.fill))
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 28)
+                .padding(.top, 6)
+                .padding(.bottom, 14)
+            Divider()
+                .padding(.horizontal, 28)
+            ScrollView {
+                page
+                    .environment(\.roomySettings, true)
+                    .frame(maxWidth: 700, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 20)
+                    .padding(.bottom, 32)
+                    .background(OverlayScroller())
+            }
+        }
+    }
+
+    private var panelBody: some View {
         VStack(spacing: 0) {
             tabs
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.fill))
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
-                .padding(.bottom, 6)
+                .padding(.bottom, 8)
             Divider()
             if scrolls {
                 ScrollView {
                     page
+                        .background(OverlayScroller())
                 }
-                .frame(height: 520)
+                // Shorter where the panel has less room.
+                .frame(minHeight: 160, idealHeight: 520)
             } else {
                 page
             }
             Divider()
             HStack {
                 Spacer()
-                Button("Done", action: done).keyboardShortcut(.defaultAction)
+                Button("Done", action: done)
+                    .buttonStyle(PrimaryButton())
+                    .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .toggleStyle(.checkbox)
-        .uiFont(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The tabs, as a Mac app's settings window has them: a symbol over a name.
@@ -804,9 +934,10 @@ struct SettingsPage: View {
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .foregroundStyle(tab == each ? Color.accentColor : Color.secondary)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(tab == each ? Color.accentColor.opacity(0.13) : Color.clear))
+                    .padding(.vertical, 6)
+                    .foregroundStyle(tab == each ? Theme.text : Theme.text3)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tab == each ? Theme.raised : Color.clear))
+                    .shadow(color: tab == each ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -816,17 +947,15 @@ struct SettingsPage: View {
     }
 
     private var page: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: inHub ? 30 : 12) {
             switch tab {
             case .general: general
             case .reminders: reminderGroups
             case .appearance: appearance
-            case .phone:
-                PhoneSection(phone: model.phone, setupOpen: phoneSetupOpen)
             case .servers: servers
             }
         }
-        .padding(12)
+        .padding(inHub ? 0 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -834,6 +963,8 @@ struct SettingsPage: View {
 
     @ViewBuilder
     private var general: some View {
+        // First: whether Agent Buddy looks for new versions at all.
+        UpdatesSettings(updater: Updater.shared)
         group("Agents to track") {
             Toggle("Claude", isOn: $settings.trackClaude)
             Toggle("ChatGPT (Codex limits)", isOn: $settings.trackCodex)
@@ -846,7 +977,11 @@ struct SettingsPage: View {
         group("Selections") {
             Toggle("Agent windows show what I select elsewhere", isOn: $settings.selectionContext)
                 .help("While an agent window is open, text you select elsewhere shows by its message box and goes with your next prompt. Zed's needs no permission; other apps' need Accessibility.")
-            Toggle("\u{2026}and in VS Code, via its screen reader mode", isOn: $settings.selectionEditors)
+            if settings.selectionContext {
+                VSCodeExtensionRow()
+                    .padding(.leading, 18)
+            }
+            Toggle("\u{2026}or use VS Code's screen reader mode", isOn: $settings.selectionEditors)
                 .disabled(!settings.selectionContext)
                 .padding(.leading, 18)
                 .help("VS Code (and Cursor, Windsurf, VSCodium) tells other apps what you select only in its screen reader mode. While an agent window is open, Agent Buddy switches it on as a screen reader would; VS Code then shows \u{201C}Screen Reader Optimized\u{201D} and may play accessibility sounds.")
@@ -879,6 +1014,7 @@ struct SettingsPage: View {
                 Text(loginError).uiFont(10.5).foregroundStyle(.orange)
             }
         }
+        BugReportSettings(updater: Updater.shared)
     }
 
     /// Whether other apps' selections can be read, and the way to allow it.
@@ -1026,7 +1162,8 @@ struct SettingsPage: View {
             Text("\(Int((value.wrappedValue * 100).rounded()))%")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .uiWidth(36, alignment: .trailing)
+                .fixedSize()
+                .uiWidth(40, alignment: .trailing)
         }
     }
 

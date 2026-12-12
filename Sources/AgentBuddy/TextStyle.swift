@@ -156,6 +156,8 @@ struct DisplayStyled<Content: View>: View {
         content
             .environment(\.displayTextScale, CGFloat(scale))
             .environment(\.displayTextDesign, TextStyle.design(font))
+            // Typeless's blue for controls: checkboxes, switches, progress.
+            .tint(Theme.accent)
     }
 }
 
@@ -213,8 +215,8 @@ struct TextSettings: View {
     @AppStorage(DisplayStyle.fontKey) private var displayFont: MarkdownFont = .system
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GroupBox {
+        // Groups as Settings' others are (roomier in Agent Buddy's window).
+        SettingsGroup("Text in agent windows") {
                 TextStyleControls(
                     size: "\(agentSize.formatted()) pt", smaller: TextStyle.smaller, bigger: TextStyle.bigger,
                     canShrink: agentSize > TextStyle.sizes.lowerBound, canGrow: agentSize < TextStyle.sizes.upperBound,
@@ -223,10 +225,8 @@ struct TextSettings: View {
                         agentFont = .system
                     },
                     note: "Prompts, answers and the message box. Also Aa in an agent window's title bar, and \u{2318}+, \u{2318}\u{2212}, \u{2318}0 there.")
-            } label: {
-                Text("Agent windows").uiFont(11.5, weight: .semibold)
-            }
-            GroupBox {
+        }
+        SettingsGroup("Text everywhere else") {
                 TextStyleControls(
                     size: "\(Int((scale * 100).rounded()))%", smaller: DisplayStyle.smaller, bigger: DisplayStyle.bigger,
                     canShrink: scale > DisplayStyle.scales[0] + 0.001, canGrow: scale < DisplayStyle.scales[DisplayStyle.scales.count - 1] - 0.001,
@@ -235,9 +235,6 @@ struct TextSettings: View {
                         displayFont = .system
                     },
                     note: "The menu bar panel, the floating panel, statistics, settings, reminder cards, and the agent windows' headings.")
-            } label: {
-                Text("General display").uiFont(11.5, weight: .semibold)
-            }
         }
     }
 }

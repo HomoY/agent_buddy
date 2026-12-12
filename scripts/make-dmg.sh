@@ -2,6 +2,8 @@
 # Packs Agent Buddy.app into a disk image to install from: open it, then drag
 # Agent Buddy onto Applications.
 #   scripts/make-dmg.sh   builds the app, then build/AgentBuddy-<version>.dmg
+#                         (an edition's, as Support/Info.plist's AgentBuddyEdition
+#                         names it: build/AgentBuddy-<Edition>-<version>.dmg)
 #
 # The app is signed as scripts/build-app.sh signs it (your Apple Development
 # certificate, else ad hoc): it opens as is on this Mac. On another Mac, the
@@ -17,7 +19,8 @@ cd "$ROOT"
 "$ROOT/scripts/build-app.sh" --universal
 APP="$ROOT/build/Agent Buddy.app"
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
-DMG="$ROOT/build/AgentBuddy-$VERSION.dmg"
+EDITION="$(/usr/libexec/PlistBuddy -c "Print :AgentBuddyEdition" "$APP/Contents/Info.plist" 2>/dev/null || true)"
+DMG="$ROOT/build/AgentBuddy-${EDITION:+$EDITION-}$VERSION.dmg"
 
 WORK="$(mktemp -d)"
 MOUNT="$WORK/mount"

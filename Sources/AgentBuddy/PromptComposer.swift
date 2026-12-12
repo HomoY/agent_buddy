@@ -9,10 +9,21 @@ struct PlainAnswersKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+/// Opens a file an answer names, clicked: the target as the agent wrote it
+/// ("Sources/App.swift#L42"). Nil where files aren't opened.
+struct OpenFileKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var plainAnswers: Bool {
         get { self[PlainAnswersKey.self] }
         set { self[PlainAnswersKey.self] = newValue }
+    }
+
+    var openFile: ((String) -> Void)? {
+        get { self[OpenFileKey.self] }
+        set { self[OpenFileKey.self] = newValue }
     }
 }
 
@@ -81,7 +92,7 @@ struct PromptComposer: View {
         HStack(alignment: .top, spacing: 7) {
             Image(systemName: "text.cursor")
                 .uiFont(11, weight: .semibold)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Theme.accent)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 (Text("\(selection.kind == .copied ? "Copied" : "Selected") in \(selection.app)").fontWeight(.semibold)
@@ -108,8 +119,8 @@ struct PromptComposer: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.09)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.25)))
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.accentSoft))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.accent.opacity(0.25)))
         .help("It goes with your next prompt, as an editor's selection does:\n\n" + String(selection.text.prefix(600)))
     }
 
@@ -145,24 +156,26 @@ struct PromptComposer: View {
                 Spacer(minLength: 4)
                 Button(action: dictate) {
                     Image(systemName: "mic")
-                        .uiFont(13)
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
+                .buttonStyle(IconButton(size: 24))
                 .help("Dictate into the box (as pressing fn twice does)")
                 if details.inFlight != nil {
                     Button("Stop") { details.stopSending() }
-                        .controlSize(.small)
+                        .buttonStyle(QuietButton(small: true))
                         .help("Stop \(details.agent.clientName) working on it" + (details.queued.isEmpty ? "" : "; what's queued comes back to the box"))
                 } else if details.starting {
                     ProgressView().controlSize(.small).frame(width: 22, height: 22)
                 }
+                // Typeless's round black button.
                 Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .uiFont(20)
+                    Image(systemName: "arrow.up")
+                        .uiFont(12, weight: .bold)
+                        .foregroundStyle(details.canSend ? Theme.onAction : Theme.text4)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(details.canSend ? Theme.action : Theme.fill))
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(details.canSend ? Color.accentColor : Color.secondary.opacity(0.45))
+                .buttonStyle(.plain)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!details.canSend)
                 .help(details.joinsTurn ? "Add it to the answer under way (Return), as typing while Codex works does."
@@ -170,13 +183,15 @@ struct PromptComposer: View {
                       : "Send it (Return). Option-Return starts a new line.")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 5)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 7)
+        // A raised white card, as Typeless's box is.
+        .background(RoundedRectangle(cornerRadius: Theme.large, style: .continuous).fill(Theme.card))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(focused ? Color.accentColor.opacity(0.7) : Color.secondary.opacity(0.3)))
+            RoundedRectangle(cornerRadius: Theme.large, style: .continuous)
+                .strokeBorder(focused ? Theme.accent.opacity(0.55) : Theme.border, lineWidth: focused ? 1.5 : 1))
+        .floatingShadow()
         .onDrop(of: [.fileURL], isTargeted: nil) { Attachments.drop($0, into: composing) }
     }
 
@@ -233,7 +248,13 @@ struct PromptComposer: View {
                 if SessionKeeper.shared.isKept(details.key) {
                     note("Goes into the session kept open here, in the background, \(plan.permissions); \(plan.asks).")
                 } else {
-                    note("Sends it to \(client) \(details.host.map { "on \($0)" } ?? "on this Mac") \(plan.permissions), as if you resumed the session; \(plan.asks).")
+                    if let branch = details.fresh?.branchOf, details.fresh?.started == false {
+                        note("Sends it to \(branch.name.map { "the branch \u{201C}\($0)\u{201D}" } ?? "a branch") of \u{201C}\(branch.title)\u{201D} \(details.host.map { "on \($0)" } ?? "on this Mac") \(plan.permissions); \(plan.asks). The session it came from stays as it is.")
+                    } else if let fresh = details.fresh, !fresh.started {
+                        note("Begins a new \(client) session \(details.host.map { "on \($0)" } ?? "on this Mac") in \(URL(fileURLWithPath: fresh.folder).lastPathComponent), \(plan.permissions); \(plan.asks). Choose how it may act first.")
+                    } else {
+                        note("Sends it to \(client) \(details.host.map { "on \($0)" } ?? "on this Mac") \(plan.permissions), as if you resumed the session; \(plan.asks).")
+                    }
                 }
                 if let narrowed = plan.narrowed {
                     note(narrowed)
@@ -249,12 +270,27 @@ struct PromptComposer: View {
     @ViewBuilder
     private var selectionLinks: some View {
         if selections.isEnabled, selections.trusted, selections.selection == nil, let editor = selections.closedEditor {
-            Button("\(editor) keeps what you select to itself, except in its screen reader mode. Switch that on\u{2026}") {
-                selections.offerEditors(editor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(editor) keeps what you select to itself.")
+                HStack(spacing: 4) {
+                    Button("Install Agent Buddy's extension") {
+                        selections.installExtension(editor)
+                    }
+                    .buttonStyle(.link)
+                    .help("A small extension of Agent Buddy's own: it tells Agent Buddy what you select, with no screen reader mode or sounds")
+                    Text("or")
+                    Button("use its screen reader mode\u{2026}") {
+                        selections.offerEditors(editor)
+                    }
+                    .buttonStyle(.link)
+                    .help("Agent Buddy asks first, and switches it off again when you close the agent windows.")
+                }
             }
-            .buttonStyle(.link)
             .uiFont(10.5)
-            .help("Agent Buddy asks first, and switches it off again when you close the agent windows.")
+            .foregroundStyle(.secondary)
+            if let said = selections.installNote {
+                note(said)
+            }
         }
         if selections.isEnabled, !selections.trusted, selections.selection == nil {
             if selections.lostAccess {
@@ -299,6 +335,7 @@ struct AnswerView: View {
     let whole: Bool
     let showWhole: () -> Void
     @SwiftUI.Environment(\.plainAnswers) private var plain
+    @SwiftUI.Environment(\.openFile) private var openFile
     @AppStorage(TextStyle.sizeKey) private var textSize = TextStyle.standardSize
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
 
@@ -309,6 +346,7 @@ struct AnswerView: View {
         VStack(alignment: .leading, spacing: 6) {
             if MarkdownView.available && !plain {
                 MarkdownView(start ?? text, fontSize: textSize, font: font)
+                    .openingFiles(openFile)
             } else {
                 Text(MarkdownText.attributed(start ?? text))
                     .font(.system(size: textSize - 0.5, design: TextStyle.design(font)))
@@ -323,7 +361,7 @@ struct AnswerView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.inset))
     }
 
     /// The start of a long answer, cut at a line or a word; nil for a short one.
@@ -351,6 +389,7 @@ struct TurnPage: View {
     var searched = ""
     var reveal = 0
     @SwiftUI.Environment(\.plainAnswers) private var plain
+    @SwiftUI.Environment(\.openFile) private var openFile
     @AppStorage(TextStyle.sizeKey) private var textSize = TextStyle.standardSize
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
 
@@ -361,6 +400,7 @@ struct TurnPage: View {
                 MarkdownView(stepsJSON: steps?.json, orMarkdown: start ?? answer, fontSize: textSize, font: font,
                              estimate: steps.map { StepsView.estimate($0.steps, fontSize: textSize) })
                     .searching(searched, reveal: reveal)
+                    .openingFiles(openFile)
                 if start != nil {
                     Button("Show the whole answer (\(AnswerView.words(answer)) words)", action: showWhole)
                         .buttonStyle(.link)
@@ -370,7 +410,7 @@ struct TurnPage: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.inset))
         } else if let steps {
             StepsView(steps: steps)
         } else {
@@ -385,6 +425,7 @@ struct TurnPage: View {
 struct StepsView: View {
     let steps: SessionDetails.TurnSteps
     @SwiftUI.Environment(\.plainAnswers) private var plain
+    @SwiftUI.Environment(\.openFile) private var openFile
     @AppStorage(TextStyle.sizeKey) private var textSize = TextStyle.standardSize
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
 
@@ -392,6 +433,7 @@ struct StepsView: View {
         Group {
             if MarkdownView.available && !plain {
                 MarkdownView(stepsJSON: steps.json, fontSize: textSize, font: font, estimate: Self.estimate(steps.steps, fontSize: textSize))
+                    .openingFiles(openFile)
             } else {
                 // Without WebKit (the snapshot pictures): the same lines, nothing to open.
                 VStack(alignment: .leading, spacing: 6) {
@@ -418,7 +460,7 @@ struct StepsView: View {
                     if let changes = Self.changes(steps.steps) {
                         Text(changes)
                             .fontWeight(.semibold)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Theme.accent)
                     }
                 }
                 .font(.system(size: textSize - 0.5, design: TextStyle.design(font)))
@@ -427,7 +469,7 @@ struct StepsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.inset))
     }
 
 }
@@ -597,6 +639,8 @@ enum MarkdownText {
 /// taken back (its words return to the box).
 struct QueuedPrompts: View {
     @ObservedObject var details: SessionDetails
+    /// Whether the session kept open here is at work (Send Now with it).
+    @ObservedObject private var keeper = SessionKeeper.shared
     @SwiftUI.Environment(\.windowRoom) private var room
 
     var body: some View {
@@ -622,6 +666,17 @@ struct QueuedPrompts: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
+                    if !waiting.joining, details.canSendNow {
+                        Button("Send Now") {
+                            details.sendNow(waiting.id)
+                        }
+                        .buttonStyle(.borderless)
+                        .uiFont(10.5, weight: .medium)
+                        .foregroundStyle(Theme.accent)
+                        .help(details.agent == .codex && SessionKeeper.shared.isKept(details.key)
+                              ? "Add it to the answer under way, as steering does in Codex"
+                              : "Stop what \(details.agent.clientName) is doing now, as Stop does, and send this at once (the others still wait)")
+                    }
                     if !waiting.joining {
                         Button {
                             details.unqueue(waiting.id)
@@ -638,6 +693,6 @@ struct QueuedPrompts: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(Theme.inset))
     }
 }

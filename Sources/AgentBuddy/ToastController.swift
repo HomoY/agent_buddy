@@ -47,15 +47,16 @@ struct ToastView: View {
                     .uiFont(9, weight: .bold)
                     .foregroundStyle(.secondary)
                     .frame(width: 18, height: 18)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .background(Circle().fill(Theme.fill))
             }
             .buttonStyle(.plain)
             .help("Dismiss")
         }
         .padding(12)
         .frame(width: ToastController.width, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .floatingShadow()
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
     }

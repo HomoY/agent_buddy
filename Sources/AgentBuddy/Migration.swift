@@ -2,7 +2,7 @@ import Foundation
 
 /// Agent Buddy was called HeadShow. On its first launch it takes over what
 /// HeadShow kept: its settings, finished jobs and kept agent windows, the
-/// token counts' caches, its log, and the ntfy access token. HeadShow's own
+/// token counts' caches, and its log. HeadShow's own
 /// copies are left where they are.
 enum Migration {
     static let oldDomain = "io.github.homoy.headshow"
@@ -36,10 +36,6 @@ enum Migration {
             if files.fileExists(atPath: source.path), !files.fileExists(atPath: target.path) {
                 try? files.moveItem(at: source, to: target)
             }
-        }
-        if defaults.bool(forKey: "phone.hasToken"), Keychain.read(account: "ntfy-token") == nil,
-           let token = Keychain.read(account: "ntfy-token", service: oldDomain) {
-            Keychain.write(token, account: "ntfy-token")
         }
         Diagnostics.log("Agent Buddy took over HeadShow's settings (\(copied) kept)")
     }

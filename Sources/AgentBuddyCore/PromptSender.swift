@@ -33,6 +33,18 @@ public enum PromptSender {
         /// images as images; anything else (for Claude Code, images too) is
         /// named after the prompt, for the agent to open.
         public var attachments: [String] = []
+        /// A new session, begun by this prompt: Claude Code takes `sessionID` as
+        /// the new one's; Codex makes its own, told in its output's first line.
+        public var isNew = false
+        /// A branch: the prompt goes to a new session forked from `sessionID`, its
+        /// history so far copied (`--fork-session`, `codex exec fork`); the session
+        /// itself stays as it was. The branch's id comes in the output's first lines.
+        public var fork = false
+        /// A Claude Code branch from an earlier turn: its last answer message (`--resume-session-at`).
+        public var forkAt: String?
+        /// The name a branch is given as it's made (Claude Code's `--name`, which
+        /// its /resume list and Agent Buddy show; left out for a Claude Code too old to know it).
+        public var name: String?
 
         public init(
             agent: Agent, sessionID: String, host: String?, folder: String, prompt: String, model: String? = nil,
@@ -201,8 +213,7 @@ public enum PromptSender {
             return .failure(ReadError("Agent Buddy can send prompts to Claude Code and Codex sessions, not \(request.agent.clientName)'s yet."))
         }
         // An id is never read as an option: it starts with a letter or digit.
-        guard let first = request.sessionID.unicodeScalars.first, CharacterSet.alphanumerics.contains(first),
-              request.sessionID.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) })
+        guard idLike(request.sessionID), request.forkAt.map(idLike) ?? true
         else { return .failure(ReadError("This session's id can't be resumed.")) }
         guard !request.folder.isEmpty else {
             return .failure(ReadError("Agent Buddy doesn't know which folder this session works in."))
@@ -217,8 +228,86 @@ public enum PromptSender {
         }
     }
 
+    /// A session's (or a message's) id: letters, digits, - _ and ., a letter or digit first.
+    static func idLike(_ id: String) -> Bool {
+        guard let first = id.unicodeScalars.first, CharacterSet.alphanumerics.contains(first) else { return false }
+        return id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) }
+    }
+
+    /// A branch's name as an agent's given it: one line, of a sensible length.
+    public static func branchName(_ name: String) -> String {
+        let line = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return String(line.prefix(120))
+    }
+
+    /// Claude Code's arguments without `--name` if this one doesn't know it (older
+    /// than its naming): as it says in its --help, asked once.
+    static func knownArguments(_ arguments: [String], program: URL) -> [String] {
+        guard let index = arguments.firstIndex(of: "--name"), index + 1 < arguments.count else { return arguments }
+        namesLock.lock()
+        let known = namesKnown[program.path]
+        namesLock.unlock()
+        let knows = known ?? {
+            let help = Process()
+            help.executableURL = program
+            help.arguments = ["--help"]
+            let output = Pipe()
+            help.standardOutput = output
+            help.standardError = FileHandle.nullDevice
+            help.standardInput = FileHandle.nullDevice
+            guard (try? help.run()) != nil else { return true }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            help.waitUntilExit()
+            let knows = text.contains("--name ")
+            namesLock.lock()
+            namesKnown[program.path] = knows
+            namesLock.unlock()
+            return knows
+        }()
+        if knows {
+            return arguments
+        }
+        var kept = arguments
+        kept.removeSubrange(index...(index + 1))
+        return kept
+    }
+
+    nonisolated(unsafe) private static var namesKnown: [String: Bool] = [:]
+    private static let namesLock = NSLock()
+
+    /// A branch of a Codex thread through one of its turns (nil: all of it),
+    /// made at once by `codex app-server`'s thread/fork (`codex exec fork` takes the
+    /// whole thread and wants a prompt), and given `name` (thread/name/set): the
+    /// branch's id. On this Mac the same launcher runs in python3 here. Blocking.
+    public static func forkCodex(thread: String, through turn: String?, name: String? = nil, host: String?, folder: String,
+                                 transport: [String]? = nil) -> Result<String, ReadError> {
+        guard idLike(thread), turn.map(idLike) ?? true else { return .failure(ReadError("This thread's id can't be branched.")) }
+        var payload: [String: Any] = ["op": "fork", "thread": thread, "folder": folder]
+        if let turn {
+            payload["through"] = turn
+        }
+        if let name = name.map(branchName), !name.isEmpty {
+            payload["name"] = name
+        }
+        let command = transport ?? (host == nil ? ["/usr/bin/env", "python3", "-"] : nil)
+        guard let reply = remote(payload, host: host ?? "this Mac", transport: command, timeout: 90) else {
+            return .failure(ReadError("\(host ?? "This Mac") didn't answer, so no branch was made."))
+        }
+        if let problem = reply["hs_error"].nonEmptyString {
+            return .failure(ReadError(host.map { "\($0): \(problem)" } ?? problem))
+        }
+        guard let id = reply["hs_forked"].nonEmptyString, idLike(id) else {
+            return .failure(ReadError("Codex gave an answer Agent Buddy doesn't understand."))
+        }
+        return .success(id)
+    }
+
     static func claudePlan(_ request: Request) -> Plan {
-        var arguments = ["-p", "--resume", request.sessionID, "--output-format", "json", "--permission-prompts", "none"]
+        // A branch streams its output: its first line says the new session's id.
+        var arguments = ["-p", request.isNew ? "--session-id" : "--resume", request.sessionID]
+            + (request.fork ? ["--fork-session"] + (request.forkAt.map { ["--resume-session-at", $0] } ?? [])
+                + ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"])
+            + ["--permission-prompts", "none"]
         let words: [String: String] = [
             "auto": "in auto mode", "acceptEdits": "accepting edits", "plan": "in plan mode", "dontAsk": "in don't-ask mode",
         ]
@@ -239,6 +328,9 @@ public enum PromptSender {
         if let fast = request.fast {
             arguments += ["--settings", fast ? #"{"fastMode":true}"# : #"{"fastMode":false}"#]
         }
+        if let name = request.name.map(branchName), !name.isEmpty, request.fork || request.isNew {
+            arguments += ["--name", name]
+        }
         return Plan(command: "claude", arguments: arguments, folder: request.folder, permissions: permissions, narrowed: narrowed)
     }
 
@@ -251,7 +343,7 @@ public enum PromptSender {
             : ["-c", #"approval_policy="never""#]
         // An image each (a comma would split one: the window gives paths without).
         let images = request.images.filter { !$0.contains(",") }.map { "--image=\($0)" }
-        var arguments = ["exec", "resume"] + images + ["--json", "--skip-git-repo-check"] + approvals
+        var arguments = ["exec"] + (request.isNew ? [] : [request.fork ? "fork" : "resume"]) + images + ["--json", "--skip-git-repo-check"] + approvals
         var permissions = "in Codex's usual sandbox"
         var narrowed: String?
         if let profile = request.permissionProfile,
@@ -294,7 +386,7 @@ public enum PromptSender {
             arguments += ["-c", fast ? #"service_tier="fast""# : #"service_tier="default""#]
         }
         // The prompt is read from stdin.
-        arguments += [request.sessionID, "-"]
+        arguments += (request.isNew ? [] : [request.sessionID]) + ["-"]
         var plan = Plan(command: "codex", arguments: arguments, folder: request.folder, permissions: permissions, narrowed: narrowed)
         if request.reviewedByCodex {
             plan.asks = "Codex's own reviewer decides anything beyond them"
@@ -348,6 +440,35 @@ public enum PromptSender {
             return outcome(log: tail + "\n{\"hs_exit\":-1}", agent: started.agent)
         }
         return status
+    }
+
+    /// A new session's id (a new Codex session's, or a branch's), once the agent
+    /// has said it in its output: Codex's first line (`{"type":"thread.started",
+    /// "thread_id":"…"}`), Claude Code's (`{"type":"system","subtype":"init",
+    /// "session_id":"…"}`, its result's at the end); nil until then. Blocking.
+    public static func newSession(_ started: Started, transport: [String]? = nil) -> String? {
+        guard let host = started.host else {
+            guard let handle = FileHandle(forReadingAtPath: started.log) else { return nil }
+            defer { try? handle.close() }
+            let head = String(decoding: (try? handle.read(upToCount: 262_144)) ?? Data(), as: UTF8.self)
+            return sessionID(inOutput: head, agent: started.agent)
+        }
+        let reply = remote(["op": "status", "pid": Int(started.pid), "log": started.log], host: host, transport: transport, timeout: 30)
+        return reply.flatMap { sessionID(inOutput: ($0["head"].string ?? "") + "\n" + ($0["tail"].string ?? ""), agent: started.agent) }
+    }
+
+    public static func sessionID(inOutput text: String, agent: Agent) -> String? {
+        let marker = agent == .codex ? "thread.started" : "session_id"
+        for line in text.split(whereSeparator: \.isNewline) where line.contains(marker) {
+            guard let event = JSON.parse(String(line)) else { continue }
+            if agent == .codex, event["type"].string == "thread.started", let id = event["thread_id"].nonEmptyString {
+                return id
+            }
+            if agent == .claude, ["system", "result"].contains(event["type"].string ?? ""), let id = event["session_id"].nonEmptyString {
+                return id
+            }
+        }
+        return nil
     }
 
     /// Stops it: the agent ends its turn there.
@@ -469,7 +590,7 @@ public enum PromptSender {
         }
         let process = Process()
         process.executableURL = program
-        process.arguments = plan.arguments
+        process.arguments = plan.command == "claude" ? knownArguments(plan.arguments, program: program) : plan.arguments
         process.currentDirectoryURL = URL(fileURLWithPath: plan.folder, isDirectory: true)
         var environment = Environment.engineEnvironment()
         // Not inside another agent's session, whatever started Agent Buddy.
@@ -522,7 +643,7 @@ public enum PromptSender {
     static func startThere(_ plan: Plan, request: Request, host: String, transport: [String]?) -> Result<Started, ReadError> {
         let payload: [String: Any] = [
             "op": "start", "agent": request.agent.rawValue, "session": request.sessionID, "folder": plan.folder,
-            "command": plan.command, "arguments": plan.arguments, "prompt": request.text,
+            "command": plan.command, "arguments": plan.arguments, "prompt": request.text, "new": request.isNew,
         ]
         guard let reply = remote(payload, host: host, transport: transport, timeout: 45) else {
             return .failure(ReadError("\(host) didn't answer, so nothing was sent."))
@@ -704,17 +825,93 @@ def keep(program, arguments, quiet):
     sys.exit(code if code >= 0 else 128 - code)
 
 op = req.get("op")
+if op == "fork":
+    # A branch of a Codex thread through one of its turns: codex app-server's
+    # thread/fork (codex exec fork takes the whole thread, and wants a prompt).
+    import select
+    thread, through, folder = req.get("thread", ""), req.get("through"), req.get("folder", "")
+    if not session_log("codex", thread):
+        reply({"hs_error": "that session isn't on this computer anymore"})
+        sys.exit(0)
+    program = find("codex")
+    if not program:
+        reply({"hs_error": "codex isn't installed here (looked in PATH, ~/.local/bin, ~/.npm-global/bin and nvm)"})
+        sys.exit(0)
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([os.path.dirname(program)] + folders())
+    child = subprocess.Popen([program, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             cwd=folder if os.path.isdir(folder) else None, env=env)
+    deadline = time.time() + 60
+    def send(message):
+        child.stdin.write((json.dumps(message) + "\n").encode())
+        child.stdin.flush()
+    # Its lines read straight from the pipe and split here: a buffered readline would
+    # take in the next line too, and select would wait for it in vain.
+    pending = [b""]
+    def answer(number, within=None):
+        until = deadline if within is None else min(deadline, time.time() + within)
+        while time.time() < until:
+            while b"\n" in pending[0]:
+                line, pending[0] = pending[0].split(b"\n", 1)
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict) and message.get("id") == number:
+                    return message
+            ready, _, _ = select.select([child.stdout], [], [], 1)
+            if not ready:
+                if child.poll() is not None:
+                    return None
+                continue
+            chunk = os.read(child.stdout.fileno(), 65536)
+            if not chunk:
+                return None
+            pending[0] += chunk
+        return None
+    try:
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-buddy", "title": "Agent Buddy", "version": "1"}}})
+        started = answer(1)
+        if not started or started.get("error"):
+            reply({"hs_error": "codex app-server didn't start" + (": " + str(started["error"].get("message", "")) if started and isinstance(started.get("error"), dict) else "")})
+            sys.exit(0)
+        send({"method": "initialized"})
+        params = {"threadId": thread, "excludeTurns": True}
+        if through:
+            params["lastTurnId"] = through
+        send({"id": 2, "method": "thread/fork", "params": params})
+        forked = answer(2)
+        if not forked:
+            reply({"hs_error": "Codex didn't answer the branch request in time"})
+        elif forked.get("error"):
+            error = forked["error"]
+            reply({"hs_error": "Codex couldn't branch it: " + str(error.get("message", error) if isinstance(error, dict) else error)})
+        else:
+            made = ((forked.get("result") or {}).get("thread") or {}).get("id")
+            named = False
+            if made and req.get("name"):
+                # Its name, where Codex keeps thread names (an older Codex without it: just the branch).
+                send({"id": 3, "method": "thread/name/set", "params": {"threadId": made, "name": req["name"]}})
+                answered = answer(3, 15)
+                named = bool(answered) and not answered.get("error")
+            reply({"hs_forked": made, "hs_named": named} if made else {"hs_error": "Codex didn't say the branch's id"})
+    finally:
+        try:
+            child.kill()
+        except OSError:
+            pass
+    sys.exit(0)
 if op == "start":
     agent, session, command = req.get("agent"), req.get("session", ""), req.get("command")
     folder = req.get("folder", "")
     if (agent, command) not in (("claude", "claude"), ("codex", "codex")):
         reply({"hs_error": "it can only start Claude Code or Codex"})
         sys.exit(0)
-    if not session_log(agent, session):
+    if not req.get("new") and not session_log(agent, session):
         reply({"hs_error": "that session isn't on this server anymore"})
         sys.exit(0)
     if not os.path.isdir(folder):
-        reply({"hs_error": "the session's folder isn't there anymore: " + folder})
+        reply({"hs_error": ("there's no folder " if req.get("new") else "the session's folder isn't there anymore: ") + folder})
         sys.exit(0)
     program = find(command)
     if not program:
@@ -748,9 +945,20 @@ if op == "start":
                 os.dup2(quiet, fd)
             with open(log_path, "ab", buffering=0) as log:
                 try:
+                    arguments = [str(a) for a in req.get("arguments", [])]
+                    if command == "claude" and "--name" in arguments[:-1]:
+                        # A Claude Code older than its naming: the branch, unnamed.
+                        try:
+                            told = subprocess.run([program, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.DEVNULL, env=env, timeout=20).stdout
+                        except (OSError, subprocess.SubprocessError):
+                            told = b"--name "
+                        if b"--name " not in told:
+                            at = arguments.index("--name")
+                            del arguments[at:at + 2]
                     with open(prompt_path, "rb") as prompt:
                         os.remove(prompt_path)
-                        child = subprocess.Popen([program] + [str(a) for a in req.get("arguments", [])], cwd=folder,
+                        child = subprocess.Popen([program] + arguments, cwd=folder,
                                                  stdin=prompt, stdout=log, stderr=subprocess.STDOUT, env=env)
                     code = child.wait()
                     if code < 0:
@@ -975,15 +1183,17 @@ elif op in ("status", "stop"):
         alive = True
     except (OSError, ValueError):
         pass
-    tail = ""
+    head, tail = "", ""
     try:
         with open(log, "rb") as f:
+            # The first lines: a new session's id (Claude Code's first line lists its tools: long).
+            head = f.read(262144).decode("utf-8", "replace")
             f.seek(0, 2)
             f.seek(max(0, f.tell() - 65536))
             tail = f.read().decode("utf-8", "replace")
     except OSError:
         pass
-    reply({"alive": alive, "tail": tail})
+    reply({"alive": alive, "head": head, "tail": tail})
 else:
     reply({"hs_error": "unknown request"})
 """#
