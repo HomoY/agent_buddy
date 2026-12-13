@@ -26,16 +26,17 @@ Several agent windows can be one window with tabs: choose **Merge All Agent Wind
 - **Every step** the agent took shows after a ●, as its terminal shows it. Actions that went well fold into one line, such as *Read 1 file, searched for 1 pattern*; a failed one shows apart. Click a line to open it.
 - **View changes** lists every file the agent changed, each change's lines numbered as in the file. A change's **View** jumps there.
 
-## Jump to and Open here, their lights, and tabs
+## A chat open elsewhere, a server's signal, and tabs
 
-**Included:** Jump to and Open here with their lights, a server's signal, Let go, and windows as tabs.<br>
-**Here we show how to:** go straight to where a session runs, open it in Agent Buddy, see how well it's reached, and keep several windows as tabs.
+**Included:** the red notice when another program has a Codex chat open, with Jump, a server's signal, and windows as tabs.<br>
+**Here we show how to:** see when a chat can't be sent to from here and jump to where it's open, see how well a server is reached, and keep several windows as tabs.
 
-<img src="open-and-jump.gif" width="582" alt="Jump to and Open here, their lights, a server's signal, and tabs">
+<img src="open-and-jump.gif" width="582" alt="A chat open in another program, a server's signal, and tabs">
 
-- **Jump to** takes you straight to where the session runs (⌘J): its window in VS Code, Cursor or Zed, or its tab in Terminal or iTerm2, here or on a server.
-- **Open here** opens the session in Agent Buddy, in the background. What you send from the box goes into it, as if typed there. **Let go** gives it back, and so do closing the window (once an answer under way is done) and quitting Agent Buddy. Codex lets one program at a time write to a thread, so Agent Buddy asks first before taking one over. **Settings › General › Agent windows** can have every window open here as it opens.
-- **Jump to** (with its app's icon) and **Open here** are two boxes of the same size. A green light before **Jump to** means the session is open in its app (the exact editor window or terminal tab). Once the session is open here, the second box reads **Let go**, and the light before it says how well the agent is reached: green for a session on this Mac; for one on a server, the round trip there (such as *126 ms*, by a ping, or by reaching its SSH port if the server doesn't answer pings), measured every 20 seconds, with fewer and warmer bars the slower it is; or **Disconnected** when Agent Buddy can't reach the server. A red light means it couldn't open here (hover for why).
+- **Occupied:** Codex lets one program at a time write to a chat. When VS Code's Codex panel, the Codex app or a Codex terminal has the chat open, a red notice under the box says *This chat is occupied: it's open in VS Code*, and the box can't send. **Jump to VS Code** takes you there to type it. Or free it there (point at the notice for how), and within 20 seconds the box sends again. Claude Code has no such lock.
+- **⌘J** jumps to where the session runs, any time: its window in VS Code, Cursor or Zed, or its tab in Terminal or iTerm2, here or on a server.
+- **On a server**, the header says how well it's reached: the round trip there (such as *126 ms*, by a ping, or by reaching its SSH port if the server doesn't answer pings), measured every 20 seconds, with fewer and warmer bars the slower it is; or **Disconnected** when Agent Buddy can't reach the server.
+- **Settings › General › Agent windows › Connect to the session when its window opens** keeps each window's session open in Agent Buddy, in the background, so what you send goes straight into the running agent. Closing the window ends it.
 - **Tabs:** several agent windows can be one window with tabs, each named for its session: **Merge All Agent Windows** from the Tabs menu in a window's title bar, or **Open New Agent Windows as Tabs**. Drag a tab out, or **Move Tab to New Window**, to separate it; ⌘⇧] and ⌘⇧[ switch tabs.
 
 ## The message box
@@ -98,11 +99,11 @@ Every prompt is a card of its own, with what it was and how it went, in a list d
 - **✎** in the menu bar panel, or **⇧⌘N**, opens **New Session**: the folders your agents worked in, newest first, on this Mac (read from their logs) and on your servers (from the agent windows Agent Buddy keeps). Type to filter; pick the agent, then **Start** (or double-click).
 - **Choose Folder…** takes any folder on this Mac; **Folder on a Server…**, a path on one of your servers.
 - In an agent window, **⌘N** (or **✎** in its title bar) begins one in the same folder at once, with what its box has chosen: how it may act, the model, effort, fast mode.
-- The new agent window is empty until you send. Your first prompt begins the session in that folder, as `claude -p --session-id …` or `codex exec` would; from then on it's a session like any other: its answer, **Jump to**, **Open here**, the reminder when it's done.
+- The new agent window is empty until you send. Your first prompt begins the session in that folder, as `claude -p --session-id …` or `codex exec` would; from then on it's a session like any other: its answer, ⌘J to where it runs, the reminder when it's done.
 - **Branch from any prompt:** the branch icon at the right of a finished prompt, or right-click it and choose **Branch from Here**; **Branch This Session** in the ✎ menu (**⌥⌘N**) branches from the latest. Name it first (it suggests *Branch of …*). A branch is a new session with the conversation up to there; the session itself stays as it is. Its window takes the name and shows that conversation, with a line where the branch begins; the agent keeps the name, so Claude Code's `/resume` list and Codex's thread list show it too. Codex's is made at once and its window opens on it; Claude Code's is made by your first prompt (`--fork-session --resume-session-at --name`). It's sent as the session's own box would send it.
 - Choose how it may act first: no one's there to give permission, so **Ask first** refuses edits. A new Claude Code session on this Mac starts with your own default mode (`permissions.defaultMode` in `~/.claude/settings.json`), if you've set one.
 
 ## Frosted glass, and small windows
 
 - Agent windows are frosted glass: what's behind them shows through, blurred, and the message box stays solid. Turn it off under **Settings › Appearance › Agent windows: glass and tabs**.
-- An agent window goes down to 360 × 340. Small, its header fits in a line and **Jump to** and **Open here** become their icons, so the prompts keep their room.
+- An agent window goes down to 360 × 340. Small, its header fits in a line, so the prompts keep their room.

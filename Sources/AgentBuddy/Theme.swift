@@ -86,19 +86,29 @@ extension View {
 /// The black pill: what a place does first (Jump to, Done).
 struct PrimaryButton: ButtonStyle {
     var small = false
+    /// In this colour instead of the usual charcoal (red, for the occupied notice).
+    var tint: Color?
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         Hovering { hovered in
             configuration.label
                 .uiFont(small ? 11.5 : 12.5, weight: .medium)
-                .foregroundStyle(Theme.onAction)
+                .foregroundStyle(tint == nil ? Theme.onAction : .white)
                 .padding(.horizontal, small ? 10 : 13)
                 .frame(minHeight: small ? 24 : 28)
-                .background(Capsule().fill(enabled && (hovered || configuration.isPressed) ? Theme.actionHover : Theme.action))
+                .background(Capsule().fill(fill(hovered || configuration.isPressed)))
                 .opacity(enabled ? 1 : 0.35)
                 .contentShape(Capsule())
         }
+    }
+
+    private func fill(_ hovered: Bool) -> Color {
+        let lit = enabled && hovered
+        if let tint {
+            return lit ? tint.opacity(0.82) : tint
+        }
+        return lit ? Theme.actionHover : Theme.action
     }
 }
 

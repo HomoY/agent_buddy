@@ -215,13 +215,10 @@ struct PromptComposer: View {
             }
         } else if details.starting {
             note("Sending\u{2026}")
+        } else if case .waiting(let holder)? = keeper.phases[details.key] {
+            OccupiedNotice(details: details, holder: holder, stopWaiting: { keeper.letGo(details.key) })
         } else if let holder = details.heldElsewhere {
-            Label("\(holder) has this thread open\(details.host.map { " on \($0)" } ?? ""), and Codex lets one program at a time write to a thread. "
-                  + "\(SessionKeeper.howToFree(holder)) Then Send works here again (or Open here takes it). Or Jump there and type it in \(holder).",
-                  systemImage: "lock")
-                .uiFont(10.5)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
+            OccupiedNotice(details: details, holder: holder)
         } else if case .notSent(let why)? = details.sent {
             warning("Not sent: \(why)")
         } else if case .failed(let why)? = details.sent {
@@ -317,6 +314,90 @@ struct PromptComposer: View {
             .foregroundStyle(.orange)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
+    }
+}
+
+/// Under the box when another program has the session's Codex thread open:
+/// Codex lets one program at a time write to a thread, so the box can't send.
+/// In red, with a way to jump to where it's open.
+struct OccupiedNotice: View {
+    @ObservedObject var details: SessionDetails
+    let holder: String
+    /// Waiting for it to be let go, to open here (Settings › Agent windows): stop waiting.
+    var stopWaiting: (() -> Void)?
+    @SwiftUI.Environment(\.windowRoom) private var room
+
+    private let red = Color.red
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: "lock.fill")
+                    .uiFont(13, weight: .semibold)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("This chat is occupied: it's open in \(holder)\(details.host.map { " on \($0)" } ?? "")")
+                        .uiFont(13.5, weight: .semibold)
+                    if !room.short {
+                        Text(stopWaiting == nil
+                             ? "Codex lets one program at a time write to a chat, so it can't be sent from here. Jump there to type it, or free it there and Send works here again."
+                             : "Codex lets one program at a time write to a chat. It opens here by itself once \(holder) lets go of it; or jump there to type it.")
+                            .uiFont(11)
+                            .foregroundStyle(Theme.text.opacity(0.75))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .foregroundStyle(red)
+            HStack(spacing: 8) {
+                jump
+                if let stopWaiting {
+                    Button("Stop Waiting", action: stopWaiting)
+                        .buttonStyle(QuietButton(small: true))
+                }
+            }
+            .padding(.leading, 22)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).fill(red.opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.medium, style: .continuous).strokeBorder(red.opacity(0.5), lineWidth: 1.5))
+        .help("To send from here instead: \(SessionKeeper.howToFree(holder))")
+    }
+
+    @ViewBuilder
+    private var jump: some View {
+        switch details.place {
+        case .found(let place)?:
+            Button {
+                details.jump()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: place.appURL.path))
+                        .resizable()
+                        .frame(width: 16, height: 16)
+                    Text("Jump to \(place.appName)")
+                }
+            }
+            .buttonStyle(PrimaryButton(small: true, tint: red))
+            .disabled(details.jumping)
+            .help(place.exact ? "Jump to \(place.detail) in \(place.appName) (⌘J)" : "Bring \(place.appName) forward (⌘J)")
+        case .closed(let reason)?:
+            Button("Jump to \(holder)") {}
+                .buttonStyle(PrimaryButton(small: true, tint: red))
+                .disabled(true)
+                .help("Its window can't be found: \(reason)")
+        case nil:
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 16, height: 16)
+                    Text("Jump to \(holder)")
+                }
+            }
+            .buttonStyle(PrimaryButton(small: true, tint: red))
+            .disabled(true)
+            .help("Finding its window\u{2026}")
+        }
     }
 }
 

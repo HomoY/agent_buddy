@@ -862,14 +862,13 @@ struct SettingsPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// In Agent Buddy's window: the title, the tabs, and the tab in a column as wide as reads well.
+    /// In Agent Buddy's window: the title, the tabs across its width, and the tab in a column as wide as reads well.
     private var hubBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             HubHeader(title: "Settings", detail: tab.help)
             tabs
                 .padding(3)
                 .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.fill))
-                .frame(maxWidth: 560)
                 .padding(.horizontal, 28)
                 .padding(.top, 6)
                 .padding(.bottom, 14)
@@ -992,7 +991,7 @@ struct SettingsPage: View {
                     .padding(.leading, 18)
             }
         }
-        group("Agent windows", note: "As Open here does: the agent stays open in the background, here or on its server, and reconnects if the connection drops; each window keeps its agent running while it's open. Closing the window, or Let go, disconnects it. A Codex thread open in another program is left to it.") {
+        group("Agent windows", note: "The agent stays open in the background, here or on its server, and reconnects if the connection drops; each window keeps its agent running while it's open. Closing the window disconnects it. A Codex thread open in another program is left to it.") {
             Toggle("Connect to the session when its window opens", isOn: $settings.connectOnOpen)
                 .help("Opening an agent window moves its Claude Code or Codex session here, so what you send goes straight into the running agent")
         }

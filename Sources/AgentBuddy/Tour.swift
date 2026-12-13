@@ -192,24 +192,13 @@ final class Tour: NSObject, NSApplicationDelegate {
         }
         write(answers, to: "2-agent-windows/answers.gif")
 
-        // Jump to and Open here, their lights; a server's signal; windows as tabs.
+        // A chat open elsewhere; a server's signal; windows as tabs.
         var here: [Shot] = []
-        let kept = details(through: "5")
-        if let shot = await windowShot(kept, mark: ["Jump to"], title: "Jump to where it runs",
-                                       detail: "Straight to its editor window or terminal tab, here or on a server (⌘J). The green light: the session's open there now.") {
+        if let shot = await windowShot(occupied(), mark: ["Jump to VS Code"],
+                                       title: "A chat open in another program",
+                                       detail: "Codex lets one program at a time write to a chat: the box says so in red. Jump to VS Code (⌘J) to type it there.") {
             here.append(shot)
         }
-        SessionKeeper.shared.preview(.opening, for: kept.key)
-        if let shot = await windowShot(kept, title: "Open here",
-                                       detail: "Opens the session in Agent Buddy, in the background: what you send goes straight into the running agent.") {
-            here.append(shot)
-        }
-        SessionKeeper.shared.preview(.ready, for: kept.key)
-        if let shot = await windowShot(kept, mark: ["Let go"], title: "Open here, on this Mac",
-                                       detail: "A green light before it: open in Agent Buddy. Let go gives it back; closing the window does too.") {
-            here.append(shot)
-        }
-        SessionKeeper.shared.preview(nil, for: kept.key)
         let far = details(through: "5", host: "gpu-box")
         ConnectionMonitor.shared.links["gpu-box"] = .live
         ConnectionMonitor.shared.preview(.roundTrip(RoundTrip.Measured(milliseconds: 126, how: "ping")), for: "gpu-box")
@@ -259,7 +248,7 @@ final class Tour: NSObject, NSApplicationDelegate {
             fresh.didStart(.success(PromptSender.Started(agent: .claude, host: nil, pid: getpid(), log: "/dev/null", at: Date())),
                            prompt: "Add a holdout group to the A/B report", attached: nil, fromBox: false, onSent: nil)
             if let shot = await windowShot(fresh, mark: ["Sent from here"], title: "The first prompt begins it",
-                                           detail: "As claude or codex would in that folder. Then it's a session like any other: its answer, Jump to, Open here.") {
+                                           detail: "As claude or codex would in that folder. Then it's a session like any other: its answer, its history, the box.") {
                 shots.append(shot)
             }
         }
@@ -1181,6 +1170,20 @@ final class Tour: NSObject, NSApplicationDelegate {
 
     /// The sample agent window, made up: a shop's checkout A/B test, worked out in
     /// Claude Code over an afternoon; the third prompt was edited away and asked again.
+    /// A Codex chat VS Code has open: the box can't send to it, and says so.
+    private func occupied() -> SessionDetails {
+        let turns = [PromptTurn(id: "1", text: "Speed up the nightly export: it takes 40 minutes now.", askedAt: at(0), parent: nil,
+                                answer: "It read each order on its own. Batched, the export takes about 4 minutes.", endedAt: at(9), outcome: .completed)]
+        var history = SessionHistory(agent: .codex, sessionID: "tour-occupied", title: "Speed up the nightly export", cwd: "/Users/me/shop",
+                                     client: "vscode", gitBranch: "main", turns: turns)
+        history.openElsewhere = "VS Code"
+        let place = SessionPlace(
+            appName: "VS Code", appURL: URL(fileURLWithPath: "/Applications/Visual Studio Code.app"), bundleID: "com.microsoft.VSCode",
+            move: .editorWindow(cli: nil, folderURI: "file:///Users/me/shop", conversation: nil), exact: true, detail: "the shop window")
+        let info = WindowInfo(title: history.title, project: "shop", path: nil, finished: [at(9)])
+        return SessionDetails(preview: history, info: info, host: nil, place: .found(place))
+    }
+
     private func details(through last: String, withSeparate: Bool = false, withSelection: Bool = false, host: String? = nil) -> SessionDetails {
         let usage = [ModelTokens(model: "claude-fable-5-1", counts: TokenCounts(input: 1_120, output: 21_400, cacheWrite: 88_000, cacheRead: 2_640_000))]
         var turns = [

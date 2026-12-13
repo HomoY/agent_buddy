@@ -947,12 +947,6 @@ final class SessionDetails: ObservableObject {
         moveHere()
     }
 
-    /// "Move here from VS Code": the thread taken from the program holding it (after asking), then moved here.
-    func takeOver() {
-        guard let request = sendRequest("\u{2026}") else { return }
-        SessionKeeper.shared.takeOver(key, request: request)
-    }
-
     private func followKept() {
         keeping = SessionKeeper.shared.$phases.map { [key] in $0[key] }.removeDuplicates().sink { [weak self] phase in
             DispatchQueue.main.async { self?.keptPhase(phase) }
@@ -2114,182 +2108,37 @@ struct SessionDetailsView: View {
     }
 }
 
-/// The session's two boxes, the same size, one above the other: Jump to, its
-/// app's icon after it, with a green light before it while the session is open
-/// in that app; and Open here (Let go once it's open in Agent Buddy), with how
-/// well the agent is reached before it: a green light on this Mac, a server's
-/// round trip on a server. Short of room, they're on one line, as their icons.
+/// Beside the session's title: for a session on a server, its signal; under it,
+/// what's going on (a branch being made, why opening a file or jumping didn't
+/// work, why the session couldn't be kept open here). ⌘J jumps to where the
+/// session runs; when another program holds it, the box says so, with Jump.
 struct SessionControls: View {
     @ObservedObject var details: SessionDetails
     @ObservedObject private var keeper = SessionKeeper.shared
     @SwiftUI.Environment(\.windowRoom) private var room
 
     var body: some View {
-        let phase = keeper.phases[details.key]
-        // A new session can be opened here once it has begun.
-        let keeps: Bool = {
-            if details.fresh == nil, case .success? = details.sendPlan { return true }
-            return false
-        }()
         VStack(alignment: .trailing, spacing: 4) {
-            if room.short {
-                HStack(spacing: 6) {
-                    if keeps {
-                        keepLight(phase)
-                        keepBox(phase)
-                    }
-                    jumpLight
-                    jumpBox
-                }
-                .fixedSize()
-            } else {
-                // Two columns: the lights, then the boxes, each as wide as the wider.
-                Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 6) {
-                    GridRow {
-                        jumpLight
-                        jumpBox
-                    }
-                    if keeps {
-                        GridRow {
-                            keepLight(phase)
-                            keepBox(phase)
-                        }
-                    }
-                }
-                .fixedSize()
-            }
-            notes(phase)
-        }
-    }
-
-    // MARK: Jump to
-
-    @ViewBuilder
-    private var jumpLight: some View {
-        if case .found(let place)? = details.place, place.exact {
-            StatusLight(color: .green)
-                .help("Open in \(place.appName): \(place.detail)")
-        } else {
-            Color.clear.frame(width: 0, height: 0)
-        }
-    }
-
-    @ViewBuilder
-    private var jumpBox: some View {
-        if details.fresh != nil {
-            box("Jump to", "arrow.up.forward.app") {}
-                .disabled(true)
-                .help("A new session: nothing to jump to until it has begun")
-        } else {
-            placeBox
-        }
-    }
-
-    @ViewBuilder
-    private var placeBox: some View {
-        switch details.place {
-        case .found(let place)?:
-            Button {
-                details.jump()
-            } label: {
-                HStack(spacing: 5) {
-                    if !room.narrow {
-                        Text("Jump to")
-                    }
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: place.appURL.path))
-                        .resizable()
-                        .frame(width: 16, height: 16)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryButton(small: room.short))
-            .disabled(details.jumping)
-            .keyboardShortcut("j", modifiers: .command)
-            .help(place.exact ? "Jump to \(place.detail) in \(place.appName) (⌘J)" : "Bring \(place.appName) forward (⌘J)")
-        case .closed(let reason)?:
-            box("Jump to", "arrow.up.forward.app") {}
-                .disabled(true)
-                .help("Its window is closed: \(reason)")
-        case nil:
-            Button {} label: {
-                HStack(spacing: 5) {
-                    if !room.narrow {
-                        Text("Jump to")
-                    }
-                    ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 16, height: 16)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(QuietButton(small: room.short))
-            .disabled(true)
-            .help("Finding its window\u{2026}")
-        }
-    }
-
-    // MARK: Open here
-
-    @ViewBuilder
-    private func keepLight(_ phase: SessionKeeper.Phase?) -> some View {
-        switch phase {
-        case .ready?, .working?:
-            if details.host == nil {
-                StatusLight(color: .green)
-                    .help("Open here, in Agent Buddy, on this Mac")
-            } else {
+            if details.host != nil {
                 ConnectionTag(host: details.host)
             }
-        case .opening?, .waiting?:
-            ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14)
-        case .failed(let why)?:
-            StatusLight(color: .red)
-                .help(why)
-        case nil:
-            Color.clear.frame(width: 0, height: 0)
+            notes(keeper.phases[details.key])
         }
+        .background(jumpKey)
     }
 
+    /// ⌘J, with no button of its own: to where the session runs.
     @ViewBuilder
-    private func keepBox(_ phase: SessionKeeper.Phase?) -> some View {
-        switch phase {
-        case .ready?, .working?:
-            box("Let go", "arrow.up.to.line") { details.letGo() }
-                .help("Open here, in the background. Let go ends it (closing this window does too); the box then sends each prompt on its own again\(details.agent == .codex ? ", and the thread can be opened in another program" : "").")
-        case .opening?:
-            box("Opening\u{2026}", "arrow.down.to.line") {}
-                .disabled(true)
-        case .waiting(let holder)?:
-            box("Cancel", "xmark") { keeper.letGo(details.key) }
-                .help("Stop waiting for \(holder) to let go of the thread")
-        case .failed?, nil:
-            if let holder = details.heldElsewhere, holder != "another program" {
-                box("Open here", "arrow.down.to.line") { details.takeOver() }
-                    .help("\(holder) has this thread open. Agent Buddy stops \(holder)'s Codex, which lets go of it, and opens the thread here. It asks first.")
-            } else {
-                box("Open here", "arrow.down.to.line") { details.moveHere() }
-                    .disabled(details.busyForMove)
-                    .help(details.busyForMove
-                          ? "It's working on a prompt. Open it here once that's done, or Stop it first."
-                          : "Keep this session open in Agent Buddy, in the background, until you let go or close this window: what you send from the box goes into it, as if typed there, and nothing opens. "
-                          + (details.agent == .codex ? "Codex lets one program at a time write to a thread: while it's here, its other windows can't send to it." : "Its other windows won't show what's sent from here."))
-            }
+    private var jumpKey: some View {
+        if case .found(_)? = details.place {
+            Button("") { details.jump() }
+                .keyboardShortcut("j", modifiers: .command)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
-    /// A box: its icon, its name if there's room, as wide as the column.
-    private func box(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                if !room.narrow {
-                    Text(title)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(QuietButton(small: room.short))
-    }
-
-    /// Under the boxes: why a jump didn't work, what opening here waits for, why it failed.
     @ViewBuilder
     private func notes(_ phase: SessionKeeper.Phase?) -> some View {
         if details.branching {
@@ -2301,23 +2150,8 @@ struct SessionControls: View {
         if let problem = details.jumpProblem {
             note(problem, .orange)
         }
-        switch phase {
-        case .waiting(let holder)?:
-            HStack(spacing: 6) {
-                if holder != "another program" {
-                    Button("Take It") { details.takeOver() }
-                        .controlSize(.small)
-                        .help("Agent Buddy stops \(holder)'s Codex, which lets go of the thread, and opens it here. It asks first.")
-                }
-                note(room.short ? "Waiting for \(holder) to let go" : "Waiting for \(holder) to let go of the thread. \(SessionKeeper.howToFree(holder)) It opens here by itself once it's free.",
-                     .secondary)
-            }
-        case .failed(let why)?:
-            if !room.short {
-                note(why, .orange)
-            }
-        default:
-            EmptyView()
+        if case .failed(let why)? = phase, !room.short {
+            note(why, .orange)
         }
     }
 
@@ -2330,19 +2164,6 @@ struct SessionControls: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: room.narrow ? 150 : 230, alignment: .trailing)
             .help(words)
-    }
-}
-
-/// A small light: green, open; red, it failed.
-struct StatusLight: View {
-    let color: Color
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .shadow(color: color.opacity(0.6), radius: 2)
-            .padding(.horizontal, 2)
     }
 }
 
