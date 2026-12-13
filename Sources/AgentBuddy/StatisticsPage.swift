@@ -354,36 +354,22 @@ enum StatsFormat {
 /// bars with air between them, rounded only at the top, a 2-point gap between
 /// segments, and hairline gridlines.
 struct StackedBarChart: View {
-    /// Sessions or projects picked to compare: a bar of theirs beside each column.
-    struct Series: Identifiable {
-        let id: String
-        let name: String
-        let color: Color
-        /// One per column.
-        let values: [Int]
-    }
-
     let bars: [StatsBar]
     let period: StatsPeriod
     @Binding var hovered: Int?
     /// Taller in Agent Buddy's window than in the popover.
     private let plotHeight: CGFloat
-    private let compare: [Series]
     private let axisWidth: CGFloat = 30
 
-    init(bars: [StatsBar], period: StatsPeriod, hovered: Binding<Int?>, plotHeight: CGFloat = 110, compare: [Series] = []) {
+    init(bars: [StatsBar], period: StatsPeriod, hovered: Binding<Int?>, plotHeight: CGFloat = 110) {
         self.bars = bars
         self.period = period
         _hovered = hovered
         self.plotHeight = plotHeight
-        self.compare = compare
     }
 
-    /// While comparing, every column's whole in one colour, the picked ones beside it in theirs.
-    static let allColor = Color.primary.opacity(0.22)
-
     var body: some View {
-        let top = Self.niceCeiling(max(bars.map(\.total).max() ?? 0, compare.flatMap(\.values).max() ?? 0))
+        let top = Self.niceCeiling(bars.map(\.total).max() ?? 0)
         VStack(spacing: 4) {
             HStack(alignment: .top, spacing: 4) {
                 ZStack(alignment: .topTrailing) {
@@ -407,13 +393,7 @@ struct StackedBarChart: View {
                         }
                         HStack(alignment: .bottom, spacing: 0) {
                             ForEach(Array(bars.enumerated()), id: \.offset) { index, bar in
-                                Group {
-                                    if compare.isEmpty {
-                                        column(bar, top: top, width: width)
-                                    } else {
-                                        compared(index, bar, top: top, slot: slot)
-                                    }
-                                }
+                                column(bar, top: top, width: width)
                                     .opacity(hovered == nil || hovered == index ? 1 : 0.45)
                                     .frame(width: slot, height: plotHeight, alignment: .bottom)
                                     .contentShape(Rectangle())
@@ -462,25 +442,6 @@ struct StackedBarChart: View {
                 TopRounded(radius: position == 0 ? 4 : 0)
                     .fill(part.0.chartColor)
                     .frame(width: width, height: segment)
-            }
-        }
-    }
-
-    /// One column while comparing: its whole, then each picked session's or project's, side by side.
-    private func compared(_ index: Int, _ bar: StatsBar, top: Int, slot: CGFloat) -> some View {
-        let count = CGFloat(compare.count + 1)
-        let width = min(14, max(2, (slot * 0.82 - 2 * (count - 1)) / count))
-        func height(_ value: Int) -> CGFloat {
-            top > 0 && value > 0 ? max(CGFloat(value) / CGFloat(top) * plotHeight, 1) : 0
-        }
-        return HStack(alignment: .bottom, spacing: 2) {
-            TopRounded(radius: 3)
-                .fill(Self.allColor)
-                .frame(width: width, height: height(bar.total))
-            ForEach(compare) { series in
-                TopRounded(radius: 3)
-                    .fill(series.color)
-                    .frame(width: width, height: height(series.values.indices.contains(index) ? series.values[index] : 0))
             }
         }
     }

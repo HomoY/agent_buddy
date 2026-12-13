@@ -48,22 +48,7 @@ enum HubSelfTest {
         check(projectsOfWeek.reduce(0) { $0 + $1.tokens.total } == jobs.reduce(0) { $0 + $1.tokens.total }
               && projectsOfWeek.allSatisfy { !$0.sessions.isEmpty },
               "sessions and projects: every job's tokens in one, each project with its sessions")
-        var picked = ComparedItem.pick(.session, key: "a", name: "A", adding: false, in: [])
-        check(picked.map(\.id) == ["session:a"], "a click picks a session to compare")
-        picked = ComparedItem.pick(.project, key: "shop|", name: "shop", adding: true, in: picked)
-        check(picked.map(\.id) == ["session:a", "project:shop|"] && picked.map(\.slot) == [0, 1], "\u{2303}-click adds a project, in a colour of its own")
-        let projectSlot = picked[1].slot
-        picked = ComparedItem.pick(.session, key: "a", name: "A", adding: true, in: picked)
-        check(picked.map(\.id) == ["project:shop|"] && picked[0].slot == projectSlot, "\u{2303}-click again takes it away; the other keeps its colour")
-        picked = ComparedItem.pick(.session, key: "b", name: "B", adding: false, in: picked)
-        check(picked.map(\.id) == ["session:b"], "a plain click: that one alone")
-        check(ComparedItem.pick(.session, key: "b", name: "B", adding: false, in: picked).isEmpty, "clicked again: none")
-        for key in ["c", "d", "e", "f", "g"] {
-            picked = ComparedItem.pick(.session, key: key, name: key, adding: true, in: picked)
-        }
-        check(picked.count == ComparedItem.most && picked.first?.key == "c" && Set(picked.map(\.slot)).count == ComparedItem.most,
-              "at most \(ComparedItem.most), the first leaving, each its own colour")
-        check(clickPicksAtOnce(model: model, jobs: jobs), "a click on a session picks it at once, not after the double-click time")
+        check(clickOpensAtOnce(model: model, jobs: jobs), "a click on a session opens it at once, not after the double-click time")
         check(TokenUsagePage.share(1, of: 300) == "<1%" && TokenUsagePage.share(150, of: 300) == "50%" && TokenUsagePage.share(0, of: 0) == "0%",
               "shares: <1%, 50%, nothing of nothing")
 
@@ -160,17 +145,6 @@ enum HubSelfTest {
                         .environmentObject(settings)
                         .defaultAppStorage(defaults)
                     ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: 1640), to: folder.appendingPathComponent("hub-tokens-whole.png"))
-                    // Comparing: the biggest session and the biggest project beside every column.
-                    let sessionsOfWeek = JobStatistics.sessions(jobs), projectsList = JobStatistics.projects(jobs)
-                    if let session = sessionsOfWeek.first, let project = projectsList.dropFirst().first {
-                        let compared = ComparedItem.pick(.project, key: project.id, name: project.name, adding: true,
-                                                         in: ComparedItem.pick(.session, key: session.id, name: session.name, adding: false, in: []))
-                        let comparing = TokenUsagePage(period: .week, compared: compared)
-                            .environmentObject(model)
-                            .environmentObject(settings)
-                            .background(Theme.page)
-                        ProjectsSelfTest.picture(comparing, size: NSSize(width: 900, height: 1500), to: folder.appendingPathComponent("hub-tokens-compare.png"))
-                    }
                     // Sessions and projects, opened down to a job: the biggest project, its biggest session, that session's newest job.
                     if let project = JobStatistics.projects(jobs).first, let session = project.sessions.first, let job = session.jobs.first {
                         let open: Set<String> = ["project:\(project.id)", "session:\(session.id)", "job:\(job.id)"]
@@ -191,17 +165,17 @@ enum HubSelfTest {
     }
 
     /// Sessions and projects in a window of its own, off screen: one real click on
-    /// its first row, and whether that row's picked within a tenth of a second.
+    /// its first row, and whether that row opens within a tenth of a second.
     @MainActor
-    private static func clickPicksAtOnce(model: AppModel, jobs: [JobTokens]) -> Bool {
-        final class Picked: ObservableObject {
-            @Published var list: [ComparedItem] = []
+    private static func clickOpensAtOnce(model: AppModel, jobs: [JobTokens]) -> Bool {
+        final class Opened {
+            var list: [String] = []
         }
         struct Host: View {
-            @ObservedObject var picked: Picked
+            let opened: Opened
             let jobs: [JobTokens]
             var body: some View {
-                TokenBreakdown(jobs: jobs, loading: false, compared: $picked.list)
+                TokenBreakdown(jobs: jobs, loading: false, toggled: { opened.list.append($0) })
                     .frame(width: 760)
                     .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -211,12 +185,12 @@ enum HubSelfTest {
         final class FirstClick<Content: View>: NSHostingView<Content> {
             override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         }
-        let picked = Picked()
+        let opened = Opened()
         // On screen but fully transparent: nothing shows, and it isn't made key.
         let origin = NSScreen.main?.visibleFrame.origin ?? .zero
         let window = NSWindow(contentRect: NSRect(origin: origin, size: NSSize(width: 800, height: 600)), styleMask: [.borderless], backing: .buffered, defer: false)
         window.alphaValue = 0
-        window.contentView = FirstClick(rootView: Host(picked: picked, jobs: jobs).environmentObject(model))
+        window.contentView = FirstClick(rootView: Host(opened: opened, jobs: jobs).environmentObject(model))
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
@@ -230,14 +204,14 @@ enum HubSelfTest {
             }
         }
         let start = Date()
-        while picked.list.isEmpty, Date().timeIntervalSince(start) < 1 {
+        while opened.list.isEmpty, Date().timeIntervalSince(start) < 1 {
             if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.005), inMode: .default, dequeue: true) {
                 NSApp.sendEvent(event)
             }
         }
         let took = Date().timeIntervalSince(start)
-        print("        (picked after \(Int(took * 1000)) ms: \(picked.list.map(\.name)))")
-        return !picked.list.isEmpty && took < 0.1
+        print("        (opened after \(Int(took * 1000)) ms: \(opened.list))")
+        return opened.list.first?.hasPrefix("session:") == true && took < 0.1
     }
 
     /// The Backup page's samples: what a Mac's agents might keep.
