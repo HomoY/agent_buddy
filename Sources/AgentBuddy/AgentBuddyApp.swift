@@ -92,6 +92,19 @@ enum AgentBuddyMain {
             app.setActivationPolicy(.prohibited)
             exit(WorkingCommand.run())
         }
+        if let index = arguments.firstIndex(of: "--probe-exit-guard"), index + 1 < arguments.count {
+            // Leaves the lid's watcher on this copy, touching a file instead of switching sleep on, then waits
+            // to be killed: whether the watcher outlives a copy macOS opened (Finder, login) when it's killed.
+            app.setActivationPolicy(.prohibited)
+            let hit = URL(fileURLWithPath: arguments[index + 1])
+            let holder = hit.appendingPathExtension("holder")
+            try? "\(getpid())".write(to: holder, atomically: true, encoding: .utf8)
+            let watcher = LidKeeper.spawnWatcher(watching: getpid(), holder: holder, then: ["/usr/bin/touch", hit.path])
+            print("watcher \(watcher.map(String.init) ?? "none"), pid \(getpid())")
+            fflush(stdout)
+            Thread.sleep(forTimeInterval: 120)
+            exit(0)
+        }
         if arguments.contains("--selftest-awake") {
             app.setActivationPolicy(.prohibited)
             exit(AwakeSelfTest.run())
@@ -162,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var displayWatch: [AnyCancellable] = []
     private var workingWatch: AnyCancellable?
     private var watching: NSObjectProtocol?
+    private var stopSignals: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One copy at a time, or every reminder would come twice.
@@ -169,6 +183,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != getpid() }) {
             NSApp.terminate(nil)
             return
+        }
+        // Asked to stop (shutdown, killall, an installer): quit as from the menu, so sleep comes back
+        // on and your lock screen message back, rather than being cut off.
+        for number in [SIGTERM, SIGHUP, SIGINT] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler {
+                Diagnostics.log("asked to stop (signal \(number)): quitting")
+                NSApp.terminate(nil)
+            }
+            source.resume()
+            stopSignals.append(source)
         }
         // ⌘A, ⌘C, ⌘V and the rest reach text fields through the main menu.
         MainMenu.install()

@@ -108,9 +108,21 @@ enum AwakeSelfTest {
         var ran: [Bool] = []
         var battery: (percent: Int, onAdapter: Bool)? = (80, false)
         var setUp = false
-        lid.run = { disable in ran.append(disable); return true }
+        var recordedFirst = true
+        var guarded: [Bool] = []
+        var slept = 0
+        var yoursOff = false
+        lid.run = { disable in
+            // Sleep going off is remembered before pmset runs, for a copy killed meanwhile.
+            if disable && !scratch.bool(forKey: LidKeeper.holdingKey) { recordedFirst = false }
+            ran.append(disable)
+            return true
+        }
         lid.power = { battery }
         lid.isSetUp = { setUp }
+        lid.guardExit = { guarded.append($0) }
+        lid.sleepNow = { slept += 1 }
+        lid.sleepDisabled = { yoursOff }
         lid.update(working: [claude], enabled: true)
         check(!lid.holding && ran.isEmpty, "its rule not set up: sleep left as it is")
         setUp = true
@@ -140,6 +152,121 @@ enum AwakeSelfTest {
         ran = []
         lid.recover()
         check(ran == [false] && !scratch.bool(forKey: LidKeeper.holdingKey), "left off by a crash: switched back on at launch")
+        check(recordedFirst, "sleep going off is remembered before pmset runs")
+        check(guarded.first == true && guarded.contains(false), "a watcher while sleep's off, stopped when it's back on: \(guarded)")
+        // Held (quitting, or the rule being taken away): never switched off meanwhile.
+        ran = []
+        lid.held = true
+        lid.update(working: [claude], enabled: true)
+        check(ran.isEmpty && !lid.holding, "held: sleep not switched off")
+        lid.held = false
+        lid.update(working: [claude], enabled: true)
+        lid.held = true
+        lid.update(working: [claude], enabled: true)
+        check(ran == [true, false] && !lid.holding, "held while off: switched back on, and not off again")
+        lid.held = false
+        lid.update(working: [], enabled: true)
+        // Sleep you switched off yourself: left as it is, during and after.
+        ran = []
+        yoursOff = true
+        lid.update(working: [claude], enabled: true)
+        check(ran.isEmpty && !lid.holding && lid.lidClosedToo, "sleep already off (yours): not switched, still lid closed too")
+        lid.update(working: [], enabled: true)
+        lid.release()
+        check(ran.isEmpty && !lid.lidClosedToo, "and not switched back on after: \(ran)")
+        yoursOff = false
+        // Low on battery while off: back on, and asleep now if the lid's closed.
+        battery = (80, false)
+        slept = 0
+        lid.update(working: [claude], enabled: true)
+        battery = (12, false)
+        lid.update(working: [claude], enabled: true)
+        check(!lid.holding && slept == 1, "low on battery while off: back on, and to sleep if the lid's closed")
+        lid.update(working: [claude], enabled: true)
+        check(slept == 1, "and only then, not again")
+        battery = nil
+        lid.update(working: [], enabled: true)
+        // Left off when the rule's taken away: what's put back as root.
+        scratch.set(true, forKey: LidKeeper.holdingKey)
+        check(lid.leftOff, "recorded off: Undo switches it on as root")
+        lid.forget()
+        check(!lid.leftOff, "and then forgotten")
+
+        // The watcher a copy leaves while sleep's off: once that copy's gone, it switches sleep on.
+        print("If Agent Buddy dies with sleep off")
+        let watch = FileManager.default.temporaryDirectory.appendingPathComponent("ab-watch-\(UUID().uuidString.prefix(8))")
+        try? FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: watch) }
+        func copyThatDies(holder: (pid_t) -> String) -> (hit: URL, holder: URL) {
+            let doomed = Process()
+            doomed.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            doomed.arguments = ["60"]
+            try? doomed.run()
+            let hit = watch.appendingPathComponent("hit-\(doomed.processIdentifier)")
+            let file = watch.appendingPathComponent("holder-\(doomed.processIdentifier)")
+            try? holder(doomed.processIdentifier).write(to: file, atomically: true, encoding: .utf8)
+            _ = LidKeeper.spawnWatcher(watching: doomed.processIdentifier, holder: file, then: ["/usr/bin/touch", hit.path])
+            Thread.sleep(forTimeInterval: 0.5)
+            kill(doomed.processIdentifier, SIGKILL)
+            doomed.waitUntilExit()
+            return (hit, file)
+        }
+        let died = copyThatDies { "\($0)" }
+        let until = Date().addingTimeInterval(8)
+        while Date() < until, !FileManager.default.fileExists(atPath: died.hit.path) {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        check(FileManager.default.fileExists(atPath: died.hit.path) && !FileManager.default.fileExists(atPath: died.holder.path),
+              "killed: the watcher switches sleep on, and clears the holder")
+        let replaced = copyThatDies { _ in "1" }
+        Thread.sleep(forTimeInterval: 4)
+        check(!FileManager.default.fileExists(atPath: replaced.hit.path), "another copy holds it now: the watcher leaves it")
+
+        // Setting up and taking away, as root does it (here, in a scratch folder, as you).
+        print("Setting up, as root does it")
+        let fake = watch.appendingPathComponent("root")
+        try? FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
+        let up = KeepWorking.setUpCommand(user: NSUserName())
+        check(!up.contains(FileManager.default.temporaryDirectory.path) && up.contains("mktemp -d") && up.contains("visudo -c"),
+              "nothing taken from a folder of yours: written by root, checked there")
+        let sandboxed = up.replacingOccurrences(of: " -o root -g wheel", with: "")
+            .replacingOccurrences(of: LidKeeper.rulePath, with: fake.appendingPathComponent("sleep").path)
+            .replacingOccurrences(of: LockMessage.rulePath, with: fake.appendingPathComponent("lock").path)
+            .replacingOccurrences(of: LockMessage.helperPath, with: fake.appendingPathComponent("helper").path)
+            .replacingOccurrences(of: (LockMessage.helperPath as NSString).deletingLastPathComponent, with: fake.path)
+        func shell(_ command: String) -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return -1 }
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        func text(_ name: String) -> String? { try? String(contentsOf: fake.appendingPathComponent(name), encoding: .utf8) }
+        check(shell(sandboxed) == 0 && text("sleep") == LidKeeper.rule(user: NSUserName())
+              && text("lock") == LockMessage.rule(user: NSUserName()) && text("helper") == LockMessage.script,
+              "the rules and the helper come out exactly as meant")
+        check(!KeepWorking.plainName("me ALL=(ALL) ALL") && !KeepWorking.plainName("-x") && KeepWorking.plainName("jo.smith_2"),
+              "a user name a rule can't take is refused")
+        let plist = watch.appendingPathComponent("loginwindow")
+        func undo(_ message: String??) -> String? {
+            let command = KeepWorking.removeCommand(sleep: true, message: message)
+                .replacingOccurrences(of: "/usr/bin/pmset -a disablesleep 0", with: "/usr/bin/true")
+                .replacingOccurrences(of: "/Library/Preferences/com.apple.loginwindow", with: plist.path)
+                .replacingOccurrences(of: LidKeeper.rulePath, with: fake.appendingPathComponent("sleep").path)
+                .replacingOccurrences(of: LockMessage.rulePath, with: fake.appendingPathComponent("lock").path)
+                .replacingOccurrences(of: LockMessage.helperPath, with: fake.appendingPathComponent("helper").path)
+            _ = shell(command)
+            return NSDictionary(contentsOf: plist.appendingPathExtension("plist"))?["LoginwindowText"] as? String
+        }
+        let tricky = "If found: call \"Jo\" 'O'Neil' · 电话 $(echo no) `no`\nSecond line"
+        check(undo(.some(tricky)) == tricky && text("sleep") == nil && text("helper") == nil,
+              "taken away: your message put back exactly, quotes and all, and the rules gone")
+        check(undo(.some(nil)) == nil, "none of yours: the message taken away")
+        let kept = undo(.some("Kept"))
+        check(kept == "Kept" && undo(nil) == "Kept", "nothing to put back: the message left as it is")
         let rule = LidKeeper.rule(user: "someone")
         check(rule.contains("someone ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0")
               && !rule.contains("ALL=(ALL)") && rule.components(separatedBy: "NOPASSWD").count == 2,

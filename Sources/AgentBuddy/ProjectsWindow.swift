@@ -945,6 +945,8 @@ struct ProjectFileEditor: View {
     @State private var problem: String?
     /// On a server: its time there as read (nil, not made then), and whether it's being read or saved.
     @State private var remoteModified: Double?
+    /// Couldn't be read: not saved over, as what it holds isn't known.
+    @State private var unreadable = false
     @State private var busy = false
 
     var body: some View {
@@ -985,7 +987,7 @@ struct ProjectFileEditor: View {
                 Button("Save", action: save)
                     .buttonStyle(PrimaryButton())
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled((text == original && file.exists) || busy)
+                    .disabled((text == original && file.exists) || busy || unreadable)
             }
         }
         .padding(18)
@@ -1008,7 +1010,8 @@ struct ProjectFileEditor: View {
                         text = original
                         remoteModified = read.modified
                     case .failure(let failure):
-                        problem = "Couldn't read it: \(failure.message)"
+                        unreadable = true
+                        problem = "Couldn't read it, so it can't be saved over: \(failure.message). Cancel and try again."
                     }
                 }
             }
@@ -1052,7 +1055,8 @@ struct ProjectFileEditor: View {
         }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            // Through a link (CLAUDE.md -> AGENTS.md): what it points to is written, the link kept.
+            try text.write(to: url.resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
             done()
             dismiss()
         } catch {

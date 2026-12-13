@@ -14,6 +14,8 @@ func checkUpdates() {
           && Updates.pick(["Other.zip", "AgentBuddy-1.1.0.dmg"]) == "AgentBuddy-1.1.0.dmg" && Updates.pick(["notes.txt"]) == nil
           && Updates.pick(["AgentBuddy-Phone-1.1.0.zip", "AgentBuddy-1.1.0.dmg"]) == "AgentBuddy-1.1.0.dmg"
           && Updates.pick(["AgentBuddy-Phone-1.1.0.zip", "AgentBuddy-1.1.0.dmg"], edition: "Phone") == "AgentBuddy-Phone-1.1.0.zip"
+          && Updates.pick(["AgentBuddy-1.1.0-dSYMs.zip", "AgentBuddy-1.1.0.dmg"]) == "AgentBuddy-1.1.0.dmg"
+          && Updates.pick(["AgentBuddy-Phone-1.1.0-dSYMs.zip", "AgentBuddy-Phone-1.1.0.dmg"], edition: "Phone") == "AgentBuddy-Phone-1.1.0.dmg"
           && Updates.pick(["AgentBuddy-1.1.0.dmg", "Other.zip"], edition: "Phone") == nil,
           "the file to install from: Agent Buddy's zip, else its disk image; of this copy's edition only")
 

@@ -162,16 +162,22 @@ func checkKeptSessions() {
     try? manager.removeItem(at: heard)
     if case .success(let kept) = KeptSession.open(request(.codex, "th-5"), executable: codex) {
         waitFor(5) { kept.state == .ready }
-        final class Joined: @unchecked Sendable { var answers: [Bool] = [] }
+        // Answers come on the session's queue: read and written under a lock.
+        final class Joined: @unchecked Sendable {
+            private let lock = NSLock()
+            private var list: [Bool] = []
+            var answers: [Bool] { lock.withLock { list } }
+            func add(_ answer: Bool) { lock.withLock { list.append(answer) } }
+        }
         let joined = Joined()
-        kept.steer(request(.codex, "th-5"), then: { joined.answers.append($0) })
+        kept.steer(request(.codex, "th-5"), then: { joined.add($0) })
         waitFor(2) { joined.answers.count == 1 }
         _ = kept.send("wait")
         waitFor(5) { kept.state == .working }
         Thread.sleep(forTimeInterval: 0.3)
         var more = request(.codex, "th-5")
         more.prompt = "Also check the tests"
-        kept.steer(more, then: { joined.answers.append($0) })
+        kept.steer(more, then: { joined.add($0) })
         waitFor(5) { joined.answers.count == 2 }
         let said = ((try? String(contentsOf: heard, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { JSON.parse(String($0)) }
         let steered = said.first { $0["method"].string == "turn/steer" }?["params"]

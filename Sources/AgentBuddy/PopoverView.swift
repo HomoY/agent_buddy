@@ -842,7 +842,8 @@ struct SettingsPage: View {
 
     private func addHost() {
         let host = newHost.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty, !host.contains(" ") else { return }
+        // Never one ssh would take as an option ("-oProxyCommand=…").
+        guard !host.isEmpty, !host.contains(" "), !host.hasPrefix("-") else { return }
         if !settings.remoteHosts.contains(host) {
             settings.remoteHosts.append(host)
         }
@@ -1257,16 +1258,22 @@ struct WhileWorkingSettings: View {
     private func remove() {
         busy = true
         problem = nil
-        // Sleep on and your message back while the rules still allow it, and nothing up again meanwhile.
-        model.lockMessage.held = true
+        // Sleep on and your message back while the rules still allow it, and nothing switched again meanwhile.
         model.quitting()
+        // Whatever couldn't be put back that way is put back as root, before the rules go.
+        let sleep = model.lid.leftOff
+        let message = model.lockMessage.leftUp
         Task.detached {
-            let failed = KeepWorking.remove()
+            let failed = KeepWorking.remove(sleep: sleep, message: message)
             await MainActor.run {
+                if failed == nil {
+                    if sleep { model.lid.forget() }
+                    if message != nil { model.lockMessage.forget() }
+                }
                 busy = false
                 problem = failed
                 isSetUp = KeepWorking.isSetUp
-                model.lockMessage.held = false
+                model.holdKeepers(false)
                 model.applyWorking()
             }
         }

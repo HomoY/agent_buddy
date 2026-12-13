@@ -214,8 +214,9 @@ func checkAgentLogs() {
     let streamed = AgentLogWatcher(roots: roots)
     streamed.debounce = 0.3
     let heard = NSMutableArray()
+    let heardLock = NSLock()
     streamed.onJob = { event in
-        heard.add(event.id)
+        heardLock.withLock { heard.add(event.id) }
     }
     streamed.start()
     Thread.sleep(forTimeInterval: 1)
@@ -227,11 +228,11 @@ func checkAgentLogs() {
         #"{"uuid":"v3","parentUuid":"v2","sessionId":"q-live","timestamp":"\#(stamp(later + 3))","type":"system","subtype":"turn_result","cwd":"/work","systemPayload":{"state":"completed","endedAt":\#(ms(later + 3))}}"#,
     ], roots.qwen.appendingPathComponent("projects/-work/chats/q-live.jsonl"))
     let until = Date().addingTimeInterval(8)
-    while Date() < until, !heard.contains("qwen:q-live:v1") {
+    while Date() < until, !heardLock.withLock({ heard.contains("qwen:q-live:v1") }) {
         Thread.sleep(forTimeInterval: 0.1)
     }
     streamed.stop()
-    check((heard as? [String])?.contains("qwen:q-live:v1") == true, "seen through file-system events, as the app watches: \(heard)")
+    heardLock.withLock { check((heard as? [String])?.contains("qwen:q-live:v1") == true, "seen through file-system events, as the app watches: \(heard)") }
 
     // Counted: each reply's tokens, by agent, with the others' logs.
     let ledger = TokenLedger(roots: TranscriptWatcher.Roots(

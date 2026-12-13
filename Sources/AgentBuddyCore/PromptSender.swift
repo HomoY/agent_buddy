@@ -248,16 +248,10 @@ public enum PromptSender {
         let known = namesKnown[program.path]
         namesLock.unlock()
         let knows = known ?? {
-            let help = Process()
-            help.executableURL = program
-            help.arguments = ["--help"]
-            let output = Pipe()
-            help.standardOutput = output
-            help.standardError = FileHandle.nullDevice
-            help.standardInput = FileHandle.nullDevice
-            guard (try? help.run()) != nil else { return true }
-            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            help.waitUntilExit()
+            // With the engines' PATH (an npm-installed claude needs node) and a time limit, as on a server.
+            guard let result = ProcessRunner.run(program, ["--help"], environment: Environment.engineEnvironment(), timeout: 10)
+            else { return true }
+            let text = String(decoding: result.output, as: UTF8.self)
             let knows = text.contains("--name ")
             namesLock.lock()
             namesKnown[program.path] = knows
@@ -1015,6 +1009,12 @@ elif op == "put":
         if name.startswith("."):
             name = "_" + name
         path = os.path.join(folder, name)
+        # Two with the same name (app/README.md, lib/README.md): the second as README-2.md.
+        stem, dot, ext = name.rpartition(".") if "." in name else (name, "", "")
+        count = 1
+        while os.path.exists(path):
+            count += 1
+            path = os.path.join(folder, "%s-%d%s%s" % (stem, count, dot, ext))
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(base64.b64decode(item.get("data", "")))
         paths.append(path)

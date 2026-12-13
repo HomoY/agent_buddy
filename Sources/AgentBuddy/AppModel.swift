@@ -57,6 +57,8 @@ struct WindowInfo: Equatable {
 /// The agent windows kept for their history, in UserDefaults.
 enum ArchiveStore {
     private static let key = "sessionArchive"
+    /// A backup's settings just came in: not saved over until Agent Buddy opens again with them.
+    static var holdUntilRelaunch = false
 
     static func load() -> SessionArchive {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -66,6 +68,7 @@ enum ArchiveStore {
     }
 
     static func save(_ archive: SessionArchive) {
+        guard !holdUntilRelaunch else { return }
         if let data = try? JSONEncoder().encode(archive) {
             UserDefaults.standard.set(data, forKey: key)
         }
@@ -83,6 +86,7 @@ enum JobHistory {
     }
 
     static func save(_ jobs: [JobEvent]) {
+        guard !ArchiveStore.holdUntilRelaunch else { return }
         if let data = try? JSONEncoder().encode(jobs) {
             UserDefaults.standard.set(data, forKey: key)
         }
@@ -819,8 +823,8 @@ final class AppModel: ObservableObject {
         if keepingAwake != awake.isHolding {
             keepingAwake = awake.isHolding
         }
-        if keepingAwakeLidClosed != lid.holding {
-            keepingAwakeLidClosed = lid.holding
+        if keepingAwakeLidClosed != lid.lidClosedToo {
+            keepingAwakeLidClosed = lid.lidClosedToo
         }
         lockMessage.show(settings.keepAwake ? LockMessage.text(working, awake: awakeLine(for: working.count)) : nil)
         if lockMessageUp != (lockMessage.shown != nil) {
@@ -833,13 +837,22 @@ final class AppModel: ObservableObject {
     private func awakeLine(for count: Int) -> String? {
         guard awake.isHolding else { return nil }
         let done = count == 1 ? "Kept awake till it's done" : "Kept awake till they're done"
-        return lid.holding ? "\(done), lid closed too" : done
+        return lid.lidClosedToo ? "\(done), lid closed too" : done
     }
 
-    /// Quitting: sleep back on, and your lock screen message back as it was.
+    /// Quitting: sleep back on, and your lock screen message back as it was. Held first, so
+    /// nothing switches them again while it waits on pmset or the helper.
     func quitting() {
+        holdKeepers(true)
         lid.release()
         lockMessage.show(nil)
+    }
+
+    /// While quitting, or while Keep agents working is being taken away: sleep isn't switched off
+    /// and Agent Buddy's lines don't go up meanwhile.
+    func holdKeepers(_ held: Bool) {
+        lid.held = held
+        lockMessage.held = held
     }
 
     // MARK: - Agent windows

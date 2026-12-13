@@ -100,8 +100,15 @@ public enum Updates {
         let apps = names.filter { $0.lowercased().hasSuffix(".zip") || $0.lowercased().hasSuffix(".dmg") }.filter { name in
             let lower = name.lowercased()
             guard lower.hasPrefix("agentbuddy-") else { return edition == nil }
-            let rest = lower.dropFirst("agentbuddy-".count)
-            let named = rest.first?.isNumber == true ? nil : rest.split(separator: "-").first.map(String.init)
+            // "AgentBuddy-[Edition-]<version>.zip|dmg" and nothing more: not "AgentBuddy-1.2.0-dSYMs.zip".
+            var rest = Substring(lower.dropFirst("agentbuddy-".count).dropLast(4))
+            var named: String?
+            if rest.first?.isNumber != true, let dash = rest.firstIndex(of: "-") {
+                named = String(rest[..<dash])
+                rest = rest[rest.index(after: dash)...]
+            }
+            let version = rest.split(separator: ".", omittingEmptySubsequences: false)
+            guard !version.isEmpty, version.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return false }
             return named == edition?.lowercased()
         }
         func rank(_ name: String) -> Int {

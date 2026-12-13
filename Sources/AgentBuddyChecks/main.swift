@@ -1516,6 +1516,7 @@ if arguments.first == "--stats" {
     checkRemoteProjectFiles()
     checkBackup()
     checkBackupChosen()
+checkBackupSafety()
     checkRoundTrip()
     checkMissedJobs()
     checkArchive()

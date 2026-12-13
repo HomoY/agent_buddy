@@ -193,4 +193,22 @@ func checkRemoteProjectFiles() {
     } else {
         check(false, "a server that fails says so")
     }
+    // CLAUDE.md linked to AGENTS.md (a common setup): saving it writes AGENTS.md, the link kept.
+    let shared = home.appendingPathComponent("work/linked")
+    try? manager.createDirectory(at: shared, withIntermediateDirectories: true)
+    try? "Old.\n".write(to: shared.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+    try? manager.createSymbolicLink(atPath: shared.appendingPathComponent("CLAUDE.md").path, withDestinationPath: "AGENTS.md")
+    let linkedPath = shared.appendingPathComponent("CLAUDE.md").path
+    let linkedRead = try? RemoteProjectFiles.read(host: "gpu", path: linkedPath, transport: transport).get()
+    let throughLink = RemoteProjectFiles.write(host: "gpu", path: linkedPath, text: "New.\n", expected: linkedRead?.modified, transport: transport)
+    var savedThrough = false
+    if case .success(.saved) = throughLink { savedThrough = true }
+    check(savedThrough && (try? manager.destinationOfSymbolicLink(atPath: linkedPath)) == "AGENTS.md"
+          && (try? String(contentsOf: shared.appendingPathComponent("AGENTS.md"), encoding: .utf8)) == "New.\n"
+          && ((try? manager.contentsOfDirectory(atPath: shared.path)) ?? []).sorted() == ["AGENTS.md", "CLAUDE.md"],
+          "saving a linked CLAUDE.md writes what it points to, keeps the link, leaves no draft")
+    // A server whose shell greets every login: the answer is still read.
+    let chatty = ["/bin/sh", "-c", "echo 'Welcome to gpu!'; HOME='\(home.path)' PATH=/usr/bin:/bin exec python3 -"]
+    check((try? RemoteProjectFiles.read(host: "gpu", path: linkedPath, transport: chatty).get())?.text == "New.\n",
+          "a server that prints a greeting first: the answer still read")
 }

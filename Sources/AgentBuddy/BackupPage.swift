@@ -28,7 +28,9 @@ final class BackupModel: ObservableObject {
     @Published private(set) var scanning = false
     /// The parts to back up: all, until some are unticked.
     @Published var chosen: Set<String> = []
-    @Published private(set) var state: State = .idle
+    @Published private(set) var state: State = .idle {
+        didSet { Self.inProgress = busy }
+    }
     @Published var migration: Migration?
     /// Agent Buddy's own settings came in: they take effect when it opens again.
     @Published private(set) var needsRelaunch = false
@@ -182,7 +184,7 @@ final class BackupModel: ObservableObject {
         let panel = NSSavePanel()
         panel.title = scope == .everything ? "Back Up Everything" : "Back Up Chosen Chats"
         panel.prompt = "Back Up"
-        panel.message = "One file with your agents' chats, memory and settings. Sign-ins and keys aren't in it."
+        panel.message = "One file with your agents' chats, memory and settings, without their sign-ins. Keep it private: settings can hold keys you put in them (an MCP server's, say)."
         panel.allowedContentTypes = [.zip]
         panel.canCreateDirectories = true
         let day = DateFormatter()
@@ -307,8 +309,14 @@ final class BackupModel: ObservableObject {
         if restored.replaced > 0 {
             words += ", replaced \(restored.replaced.formatted())"
         }
+        if restored.merged > 0 {
+            words += ", joined \(restored.merged.formatted()) \(restored.merged == 1 ? "list" : "lists") to this Mac's"
+        }
         if restored.kept > 0 {
             words += "; \(restored.kept.formatted()) already here \(restored.kept == 1 ? "was" : "were") kept"
+        }
+        if restored.failed > 0 {
+            words += ". \(restored.failed.formatted()) couldn't be brought in (\(restored.problem ?? "unknown"))"
         }
         if let data = restored.extra[Self.settingsPath], applySettings(data, replace: replace) {
             needsRelaunch = true
@@ -325,20 +333,30 @@ final class BackupModel: ObservableObject {
         return BackupItem(owner: "agentbuddy", kind: .settings, files: size > 0 ? 1 : 0, bytes: Int64(size))
     }
 
+    /// What only means something on this Mac, now: sleep switched off, the lock screen's message.
+    /// Never in a backup, nor taken from one.
+    /// A backup being made or brought in now: Agent Buddy isn't quit to update meanwhile.
+    static var inProgress = false
+
+    nonisolated static let thisMacOnly: Set<String> = [LidKeeper.holdingKey, LockMessage.holdingKey, LockMessage.originalKey]
+
     /// Its settings, kept windows and projects' notes: its defaults, as a property list.
     private func settingsData() -> Data? {
-        guard let values = UserDefaults.standard.persistentDomain(forName: domain), !values.isEmpty else { return nil }
+        guard let values = UserDefaults.standard.persistentDomain(forName: domain)?.filter({ !Self.thisMacOnly.contains($0.key) }),
+              !values.isEmpty else { return nil }
         return try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
     }
 
-    /// Takes a backup's settings: those missing here, or with `replace`, all of them.
+    /// Takes a backup's settings: those missing here, or with `replace`, all of them. Until Agent
+    /// Buddy opens again, its kept windows and jobs aren't saved over them.
     private func applySettings(_ data: Data, replace: Bool) -> Bool {
         guard let values = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
         var current = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
-        for (key, value) in values where replace || current[key] == nil {
+        for (key, value) in values where (replace || current[key] == nil) && !Self.thisMacOnly.contains(key) {
             current[key] = value
         }
         UserDefaults.standard.setPersistentDomain(current, forName: domain)
+        ArchiveStore.holdUntilRelaunch = true
         return true
     }
 
@@ -457,7 +475,7 @@ struct BackupPage: View {
         HStack(alignment: .top, spacing: 14) {
             if model.scope == .everything {
                 actionCard(symbol: "externaldrive.badge.plus", title: "Back Up Everything",
-                           detail: "\(ByteCountFormatter.string(fromByteCount: model.chosenBytes, countStyle: .file)) of chats, memory and settings, ticked below, into one zip you choose where to keep. Sign-ins and keys stay out.") {
+                           detail: "\(ByteCountFormatter.string(fromByteCount: model.chosenBytes, countStyle: .file)) of chats, memory and settings, ticked below, into one zip you choose where to keep. Sign-ins stay out; keep it private, as settings can hold keys you put in them.") {
                     Button("Back Up Everything\u{2026}") { model.backUp(in: NSApp.keyWindow) }
                         .buttonStyle(PrimaryButton())
                         .disabled(model.busy || model.chosen.isEmpty)

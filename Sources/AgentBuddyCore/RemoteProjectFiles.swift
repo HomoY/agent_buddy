@@ -89,7 +89,10 @@ public enum RemoteProjectFiles {
             default: return .failure(ReadError("\(host): \(detail.isEmpty ? "it stopped (exit \(result.status))" : detail)"))
             }
         }
-        guard let answer = JSON.parse(result.output) else { return .failure(ReadError("\(host) answered with nothing readable")) }
+        // The last line that's JSON: a server's shell may print a greeting before it.
+        let lines = String(decoding: result.output, as: UTF8.self).split(whereSeparator: \.isNewline)
+        guard let answer = lines.reversed().lazy.compactMap({ JSON.parse(String($0)) }).first ?? JSON.parse(result.output)
+        else { return .failure(ReadError("\(host) answered with nothing readable")) }
         if let problem = answer["error"].string {
             return .failure(ReadError("\(host): \(problem)"))
         }
@@ -136,7 +139,8 @@ try:
         else:
             answer({})
     elif op == "write":
-        path = os.path.expanduser(req["path"])
+        # Through a link (CLAUDE.md -> AGENTS.md): what it points to is written, the link kept.
+        path = os.path.realpath(os.path.expanduser(req["path"]))
         expected = req.get("expected")
         now = os.stat(path).st_mtime if os.path.isfile(path) else None
         # Made, removed or changed there since it was read: not over it unseen.
@@ -145,11 +149,15 @@ try:
         else:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             draft = path + ".agent-buddy-%d" % os.getpid()
-            with open(draft, "wb") as f:
-                f.write(base64.b64decode(req["text"]))
-            if now is not None:
-                os.chmod(draft, os.stat(path).st_mode & 0o7777)
-            os.replace(draft, path)
+            try:
+                with open(draft, "wb") as f:
+                    f.write(base64.b64decode(req["text"]))
+                if now is not None:
+                    os.chmod(draft, os.stat(path).st_mode & 0o7777)
+                os.replace(draft, path)
+            finally:
+                if os.path.exists(draft):
+                    os.remove(draft)
             answer({"modified": os.stat(path).st_mtime})
     elif op == "folder":
         path = os.path.abspath(os.path.expanduser(req["path"]))

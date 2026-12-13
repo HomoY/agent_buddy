@@ -178,7 +178,7 @@ final class AppSettings: ObservableObject {
         showSummaries = defaults.bool(forKey: "notify.summaries")
         playSound = defaults.bool(forKey: "notify.sound")
         reminderStyle = ReminderStyle(rawValue: defaults.string(forKey: "notify.style") ?? "") ?? .notification
-        remoteHosts = defaults.stringArray(forKey: "remoteHosts") ?? []
+        remoteHosts = (defaults.stringArray(forKey: "remoteHosts") ?? []).filter { !$0.hasPrefix("-") }
         keepAwake = defaults.bool(forKey: "awake.enabled")
         // On whenever OpenAI is tracked: it isn't a choice of its own any more.
         codexResets = defaults.bool(forKey: "track.codex")

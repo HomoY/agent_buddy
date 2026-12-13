@@ -141,22 +141,36 @@ public enum Backup {
         func left(_ relative: String) -> Bool {
             leave.contains { pattern in matches(relative, pattern) }
         }
+        // Linked files (a dotfiles setup) are taken for what they point to: zip reads through the link.
         func add(_ url: URL, _ relative: String) {
             guard !isSecret(url.lastPathComponent), !left(relative) else { return }
-            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+            let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
             guard values?.isRegularFile == true else { return }
             found.append(File(archivePath: owner + "/" + relative, url: url, bytes: Int64(values?.fileSize ?? 0),
                               modified: values?.contentModificationDate))
+        }
+        // Folders walked whole, and a linked folder inside one (a skill kept elsewhere) too, each once.
+        var walked = Set<String>()
+        func walk(_ folder: URL, _ relative: String) {
+            guard walked.insert(folder.resolvingSymlinksInPath().path).inserted, !left(relative + "/"),
+                  let walker = manager.enumerator(atPath: folder.path) else { return }
+            // Paths relative to the folder, as walked (a URL walk may name /var as /private/var).
+            for case let inside as String in walker {
+                let url = folder.appendingPathComponent(inside)
+                let type = (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+                var isFolder: ObjCBool = false
+                if type == .typeSymbolicLink, manager.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue {
+                    walk(url, relative + "/" + inside)
+                } else {
+                    add(url, relative + "/" + inside)
+                }
+            }
         }
         for pattern in take {
             for match in expand(pattern, in: root) {
                 let relative = String(match.path.dropFirst(root.path.count + 1))
                 if pattern.hasSuffix("/") {
-                    // Paths relative to the folder, as walked (a URL walk may name /var as /private/var).
-                    guard let walker = manager.enumerator(atPath: match.path) else { continue }
-                    for case let inside as String in walker {
-                        add(match.appendingPathComponent(inside), relative + "/" + inside)
-                    }
+                    walk(match, relative)
                 } else {
                     add(match, relative)
                 }
@@ -246,12 +260,17 @@ public enum Backup {
         let stage = manager.temporaryDirectory.appendingPathComponent("AgentBuddy-backup-\(UUID().uuidString.prefix(8))")
         try manager.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: stage) }
-        // Each file by a link at its path in the backup: zip takes what it points to.
+        // Each file by a link at its path in the backup: zip takes what it points to. Those with a
+        // sign-in inside, without it.
         var names: [String] = []
         for file in list {
             let link = stage.appendingPathComponent(file.archivePath)
             try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try manager.createSymbolicLink(at: link, withDestinationURL: file.url)
+            if let data = withoutSignIn(file) {
+                try data.write(to: link)
+            } else {
+                try manager.createSymbolicLink(at: link, withDestinationURL: file.url)
+            }
             names.append(file.archivePath)
         }
         let encoder = JSONEncoder()
@@ -263,11 +282,14 @@ public enum Backup {
             try data.write(to: target)
             names.insert(path, at: 0)
         }
-        try? manager.removeItem(at: zip)
+        // Written beside it first: a backup already there is only replaced once the new one is whole.
+        let partial = zip.deletingLastPathComponent().appendingPathComponent(".\(zip.lastPathComponent).partial")
+        try? manager.removeItem(at: partial)
+        defer { try? manager.removeItem(at: partial) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         process.currentDirectoryURL = stage
-        process.arguments = ["-X", "-@", zip.path]
+        process.arguments = ["-X", "-@", partial.path]
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
@@ -290,7 +312,27 @@ public enum Backup {
         guard process.terminationStatus == 0 else {
             throw ReadError("zip stopped (\(process.terminationStatus)) before the backup was written.")
         }
+        if manager.fileExists(atPath: zip.path) {
+            _ = try manager.replaceItemAt(zip, withItemAt: partial)
+        } else {
+            try manager.moveItem(at: partial, to: zip)
+        }
         progress(total, total)
+    }
+
+    /// Keys that are a sign-in, in Claude Code's ~/.claude.json: an API key's. Left out of backups.
+    static let signInKeys = ["primaryApiKey"]
+
+    /// A file's contents without the sign-in it holds, if it holds one: nil, take it as it is.
+    static func withoutSignIn(_ file: File) -> Data? {
+        guard file.archivePath == "claude.json", let data = try? Data(contentsOf: file.url),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              signInKeys.contains(where: { object[$0] != nil })
+        else { return nil }
+        for key in signInKeys {
+            object.removeValue(forKey: key)
+        }
+        return try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
     }
 
     private final class Counter: @unchecked Sendable {
@@ -328,6 +370,11 @@ public enum Backup {
         public var replaced = 0
         /// Already here, and kept as they are.
         public var kept = 0
+        /// Lists both had (prompt history, Codex's chat names): the backup's lines added to this Mac's.
+        public var merged = 0
+        /// Couldn't be brought in, and why the first one couldn't; the rest went on regardless.
+        public var failed = 0
+        public var problem: String?
         /// The `extra` files' contents (Agent Buddy's settings), by path.
         public var extra: [String: Data] = [:]
     }
@@ -353,6 +400,13 @@ public enum Backup {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw ReadError("The backup couldn't be opened (ditto \(process.terminationStatus)).") }
 
+        // A link where a part's folder or file should be would lead the moves outside it: not opened.
+        for top in owners + ["claude.json"] + extra {
+            let type = (try? manager.attributesOfItem(atPath: stage.appendingPathComponent(top).path))?[.type] as? FileAttributeType
+            if type == .typeSymbolicLink {
+                throw ReadError("This backup has a link where \(top) should be, so it wasn't opened.")
+            }
+        }
         var restored = Restored()
         for path in extra {
             restored.extra[path] = try? Data(contentsOf: stage.appendingPathComponent(path))
@@ -385,17 +439,14 @@ public enum Backup {
             }
         }
         for (index, (file, target)) in moves.enumerated() {
-            if manager.fileExists(atPath: target.path) {
-                if replace, !manager.contentsEqual(atPath: file.path, andPath: target.path) {
-                    _ = try manager.replaceItemAt(target, withItemAt: file)
-                    restored.replaced += 1
-                } else {
-                    restored.kept += 1
+            do {
+                try bringIn(file, to: target, replace: replace, into: &restored)
+            } catch {
+                // One that can't be (a locked file, a full disk): counted, and the rest go on.
+                restored.failed += 1
+                if restored.problem == nil {
+                    restored.problem = "\(target.lastPathComponent): \(error.localizedDescription)"
                 }
-            } else {
-                try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try manager.moveItem(at: file, to: target)
-                restored.added += 1
             }
             if index % 50 == 0 {
                 progress(index, moves.count)
@@ -403,6 +454,82 @@ public enum Backup {
         }
         progress(moves.count, moves.count)
         return restored
+    }
+
+    /// Lists that both Macs add to: the backup's lines joined to this Mac's, never one put over the other.
+    static func isShared(_ target: URL) -> Bool {
+        ["history.jsonl", "session_index.jsonl"].contains(target.lastPathComponent)
+    }
+
+    /// One file of a backup into its place: added if missing; if there, kept, or with `replace` the
+    /// backup's put in. A link there (a dotfiles setup) has what it points to replaced, the link kept;
+    /// shared lists and ~/.claude.json are joined rather than replaced.
+    static func bringIn(_ file: URL, to target: URL, replace: Bool, into restored: inout Restored) throws {
+        let manager = FileManager.default
+        // There at all, a link that leads nowhere included.
+        let here = (try? manager.attributesOfItem(atPath: target.path)) != nil
+        guard here else {
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.moveItem(at: file, to: target)
+            restored.added += 1
+            return
+        }
+        let real = target.resolvingSymlinksInPath()
+        guard manager.fileExists(atPath: real.path) else {
+            restored.kept += 1
+            return
+        }
+        if isShared(target) || target.lastPathComponent == ".claude.json" {
+            let joined = target.lastPathComponent == ".claude.json" ? try joinSettings(file, into: real) : try joinLines(file, into: real)
+            if joined {
+                restored.merged += 1
+            } else {
+                restored.kept += 1
+            }
+            return
+        }
+        if replace, !manager.contentsEqual(atPath: file.path, andPath: real.path) {
+            _ = try manager.replaceItemAt(real, withItemAt: file)
+            restored.replaced += 1
+        } else {
+            restored.kept += 1
+        }
+    }
+
+    /// The backup's lines that this Mac's list hasn't got, added at its end. Whether any were.
+    static func joinLines(_ file: URL, into target: URL) throws -> Bool {
+        let theirs = try String(contentsOf: file, encoding: .utf8)
+        let ours = try String(contentsOf: target, encoding: .utf8)
+        let have = Set(ours.split(separator: "\n", omittingEmptySubsequences: true))
+        let new = theirs.split(separator: "\n", omittingEmptySubsequences: true).filter { !have.contains($0) }
+        guard !new.isEmpty else { return false }
+        let joined = (ours.isEmpty || ours.hasSuffix("\n") ? ours : ours + "\n") + new.joined(separator: "\n") + "\n"
+        try joined.write(to: target, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    /// ~/.claude.json: what the backup has and this Mac hasn't (a setting, a project's entry) added;
+    /// this Mac's own (its sign-in, its folders' trust) kept. Whether anything was added.
+    static func joinSettings(_ file: URL, into target: URL) throws -> Bool {
+        guard let theirs = (try JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any],
+              var ours = (try JSONSerialization.jsonObject(with: Data(contentsOf: target))) as? [String: Any]
+        else { throw ReadError("~/.claude.json isn't readable as JSON, so it was left as it is.") }
+        var added = false
+        for (key, value) in theirs where !signInKeys.contains(key) {
+            if ours[key] == nil {
+                ours[key] = value
+                added = true
+            } else if key == "projects", var mine = ours[key] as? [String: Any], let others = value as? [String: Any] {
+                for (project, entry) in others where mine[project] == nil {
+                    mine[project] = entry
+                    added = true
+                }
+                ours[key] = mine
+            }
+        }
+        guard added else { return false }
+        try JSONSerialization.data(withJSONObject: ours, options: [.prettyPrinted]).write(to: target, options: .atomic)
+        return true
     }
 
     /// Which part a path in a backup belongs to, by the same rules it was made with.

@@ -33,7 +33,7 @@ While the window is open, Agent Buddy is in the Dock and in **⌘Tab** like any 
 
     <img src="backup-chosen.png" width="860" alt="Backing up chosen projects and chats">
 
-  - **Back Up Everything…** (or **Back Up Chosen Chats…**) puts what's ticked into one zip, where you choose. Sign-ins (`.credentials.json`, `auth.json`), keys, caches and logs are never in it. Claude Code deletes chats it hasn't touched for 30 days (its `cleanupPeriodDays`): a backup keeps them.
+  - **Back Up Everything…** (or **Back Up Chosen Chats…**) puts what's ticked into one zip, where you choose. Sign-ins (`.credentials.json`, `auth.json`, and the API key in `~/.claude.json`), caches and logs are never in it; keep it private, as settings can hold keys you put in them (an MCP server's, say). Claude Code deletes chats it hasn't touched for 30 days (its `cleanupPeriodDays`): a backup keeps them.
   - **Migrate from a Backup…** opens one and shows what's in it: tick what to bring in, and whether what's on this Mac is kept (what's missing added) or replaced. On a Mac with another home folder, Claude Code's chats follow it. Agent Buddy's own settings take effect when it opens again (**Relaunch Agent Buddy**).
 
 <img src="settings.png" width="860" alt="Settings">

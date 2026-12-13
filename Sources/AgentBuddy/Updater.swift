@@ -160,15 +160,21 @@ final class Updater: ObservableObject {
     /// Installed by itself (Settings): only while no agent is at work here, no
     /// session is open in Agent Buddy, no agent window is open, and you've been away 10 minutes.
     private func installIfQuiet(_ release: AppRelease) {
-        guard let settings, settings.installUpdates, let model else { return }
-        let away = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        let windows = NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue != "panel" && $0.styleMask.contains(.titled) }
-        guard model.working.isEmpty, SessionKeeper.shared.phases.isEmpty, !windows, away > 600 else { return }
+        guard let settings, settings.installUpdates, quiet else { return }
         Diagnostics.log("updates: installing \(release.version) by itself, nothing at work")
-        Task { await install(release) }
+        Task { await install(release, byItself: true) }
     }
 
-    func install(_ release: AppRelease) async {
+    /// Nothing at work: no agent here, no session open in Agent Buddy, no window open, no backup
+    /// being made or brought in, and you've been away 10 minutes.
+    private var quiet: Bool {
+        guard let model else { return false }
+        let away = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        let windows = NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue != "panel" && $0.styleMask.contains(.titled) }
+        return model.working.isEmpty && SessionKeeper.shared.phases.isEmpty && !windows && !BackupModel.inProgress && away > 600
+    }
+
+    func install(_ release: AppRelease, byItself: Bool = false) async {
         state = .downloading(release)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("AgentBuddy-update-\(UUID().uuidString.prefix(8))")
         let outcome = await Task.detached(priority: .userInitiated) { Self.prepare(release, in: work) }.value
@@ -194,6 +200,19 @@ final class Updater: ObservableObject {
                   info?["CFBundleShortVersionString"] as? String == release.version
             else {
                 state = .failed("The download isn't Agent Buddy \(release.version): it wasn't installed.", release)
+                return
+            }
+            // Of this copy's edition: never one with features this copy hasn't, or without those it has.
+            guard info?["AgentBuddyEdition"] as? String == Bundle.main.object(forInfoDictionaryKey: "AgentBuddyEdition") as? String else {
+                state = .failed("The download is another edition of Agent Buddy: it wasn't installed.", release)
+                try? FileManager.default.removeItem(at: work)
+                return
+            }
+            // Installing by itself: still nothing at work, now it's ready (you may have come back meanwhile).
+            if byItself, !quiet {
+                Diagnostics.log("updates: \(release.version) ready, but something's at work now: installing later")
+                state = .available(release)
+                try? FileManager.default.removeItem(at: work)
                 return
             }
             guard FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
@@ -297,18 +316,24 @@ final class Updater: ObservableObject {
         return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
     }
 
-    /// The new copy in the old one's place (the old one kept until it's there, and put back if it isn't).
+    /// The new copy in the old one's place: copied in beside it first, then swapped by renaming, so a
+    /// copy that fails partway leaves the old one where it was.
     nonisolated static func swap(_ app: URL, into target: URL) -> Result<Void, ReadError> {
         let manager = FileManager.default
-        let old = target.deletingLastPathComponent().appendingPathComponent("." + target.lastPathComponent + ".old")
+        let folder = target.deletingLastPathComponent()
+        let old = folder.appendingPathComponent("." + target.lastPathComponent + ".old")
+        let staged = folder.appendingPathComponent("." + target.lastPathComponent + ".new")
+        try? manager.removeItem(at: staged)
+        defer { try? manager.removeItem(at: staged) }
+        guard run("/usr/bin/ditto", [app.path, staged.path]) else {
+            return .failure(ReadError("Couldn't copy the new version in."))
+        }
         try? manager.removeItem(at: old)
         do {
             if manager.fileExists(atPath: target.path) {
                 try manager.moveItem(at: target, to: old)
             }
-            guard run("/usr/bin/ditto", [app.path, target.path]) else {
-                throw ReadError("Couldn't copy the new version in.")
-            }
+            try manager.moveItem(at: staged, to: target)
             _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", target.path])
             try? manager.removeItem(at: old)
             return .success(())
@@ -316,7 +341,7 @@ final class Updater: ObservableObject {
             if !manager.fileExists(atPath: target.path), manager.fileExists(atPath: old.path) {
                 try? manager.moveItem(at: old, to: target)
             }
-            return .failure(error as? ReadError ?? ReadError("Couldn't put the new version in place: \(error.localizedDescription)"))
+            return .failure(ReadError("Couldn't put the new version in place: \(error.localizedDescription)"))
         }
     }
 
@@ -327,15 +352,23 @@ final class Updater: ObservableObject {
     nonisolated static let installScript = """
     #!/bin/sh
     # Waits for Agent Buddy to quit, puts the new copy in its place, and opens it.
-    pid="$1"; new="$2"; target="$3"; then="${4:-open}"; old="$(dirname "$target")/.$(basename "$target").old"
+    pid="$1"; new="$2"; target="$3"; then="${4:-open}"
+    old="$(dirname "$target")/.$(basename "$target").old"; staged="$(dirname "$target")/.$(basename "$target").new"
     while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-    rm -rf "$old"
-    if mv "$target" "$old" && /usr/bin/ditto "$new" "$target"; then
+    # Copied in beside it first: a copy that fails partway leaves the old one where it was.
+    rm -rf "$staged"
+    if /usr/bin/ditto "$new" "$staged"; then
       rm -rf "$old"
-      /usr/bin/xattr -dr com.apple.quarantine "$target" 2>/dev/null
-    else
-      [ -d "$target" ] || mv "$old" "$target"
+      if [ ! -e "$target" ] || mv "$target" "$old"; then
+        if mv "$staged" "$target"; then
+          rm -rf "$old"
+          /usr/bin/xattr -dr com.apple.quarantine "$target" 2>/dev/null
+        elif [ -e "$old" ]; then
+          mv "$old" "$target"
+        fi
+      fi
     fi
+    rm -rf "$staged"
     [ "$then" = "open" ] && /usr/bin/open "$target"
     exit 0
     """

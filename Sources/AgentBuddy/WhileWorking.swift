@@ -1,5 +1,6 @@
 import AppKit
 import AgentBuddyCore
+import IOKit
 import IOKit.ps
 import UserNotifications
 
@@ -43,21 +44,33 @@ final class AwakeKeeper {
 /// macOS's sleep switched off (`pmset disablesleep`) while an agent works, and
 /// on again as soon as none is, when Agent Buddy quits, or below 20% battery on
 /// battery. If a copy quit without switching it on again, the next one does at
-/// launch. `pmset` needs root: a rule set up once with your admin password lets
-/// Agent Buddy run just those two commands.
+/// launch; if it's killed or crashes, a small watcher it leaves switches it on
+/// as soon as it's gone. `pmset` needs root: a rule set up once with your admin
+/// password lets Agent Buddy run just those two commands. Sleep you switched off
+/// yourself is left as it is.
 @MainActor
 final class LidKeeper {
     nonisolated static let rulePath = "/etc/sudoers.d/agent-buddy-sleep"
-    static let holdingKey = "lid.holding"
+    nonisolated static let holdingKey = "lid.holding"
     /// Below this, on battery, sleep comes back on: the Mac shouldn't run itself flat.
     static let lowBattery = 20
 
     private(set) var holding = false
+    /// Sleep was already off when agents started (you switched it off): left as it is, theirs to keep.
+    private(set) var foundOff = false
+    /// Quitting, or the rule being taken away: sleep isn't switched off again meanwhile.
+    var held = false
     /// Runs `pmset -a disablesleep 1` (true) or `0`; whether it did (replaced in the self-test).
     var run: (_ disable: Bool) -> Bool = LidKeeper.pmset
+    /// Whether macOS has sleep switched off now (`pmset -g`'s SleepDisabled).
+    var sleepDisabled: () -> Bool = LidKeeper.sleepDisabledNow
     /// The battery, in percent, and whether the Mac's on its adapter; nil without a battery.
     var power: () -> (percent: Int, onAdapter: Bool)? = LidKeeper.powerSource
     var isSetUp: () -> Bool = { FileManager.default.fileExists(atPath: LidKeeper.rulePath) }
+    /// While sleep's off: a watcher that switches it on if this copy dies without (true starts it, false stops it).
+    var guardExit: (_ on: Bool) -> Void = LidKeeper.exitGuard
+    /// Low on battery with the lid already closed: to sleep now, as closing it then would have.
+    var sleepNow: () -> Void = LidKeeper.sleepIfLidClosed
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -70,8 +83,15 @@ final class LidKeeper {
         Diagnostics.log("lid: switching sleep back on, left off by the last run")
         if run(false) {
             defaults.set(false, forKey: Self.holdingKey)
+            guardExit(false)
         }
     }
+
+    /// Whether sleep's off for the agents now, by Agent Buddy or by you.
+    var lidClosedToo: Bool { holding || foundOff }
+
+    /// Sleep's still recorded as off (switching it on failed): the rule's removal puts it on as root.
+    var leftOff: Bool { holding || defaults.bool(forKey: Self.holdingKey) }
 
     /// Why sleep stays on though it's wanted off, if it does: low on battery.
     var lowOnBattery: Bool {
@@ -80,9 +100,26 @@ final class LidKeeper {
     }
 
     func update(working: [WorkingSession], enabled: Bool) {
-        let wanted = enabled && !working.isEmpty && !lowOnBattery && isSetUp()
-        if wanted != holding {
-            set(wanted)
+        let low = lowOnBattery
+        let wanted = !held && enabled && !working.isEmpty && !low && isSetUp()
+        if !wanted {
+            foundOff = false
+        }
+        guard wanted != holding else { return }
+        if wanted {
+            // Off already, by you: nothing to switch, and nothing to switch back on after.
+            if !foundOff, sleepDisabled() {
+                foundOff = true
+                Diagnostics.log("lid: sleep's already off, left as it is")
+                return
+            }
+            if foundOff {
+                return
+            }
+        }
+        set(wanted)
+        if !wanted, low, !holding {
+            sleepNow()
         }
     }
 
@@ -92,14 +129,126 @@ final class LidKeeper {
         }
     }
 
+    /// Sleep was switched back on another way (as root, the rule being taken away): nothing left to do.
+    func forget() {
+        holding = false
+        defaults.set(false, forKey: Self.holdingKey)
+        guardExit(false)
+    }
+
     private func set(_ disable: Bool) {
+        // Remembered before pmset runs: if this copy is killed meanwhile, the next one puts sleep back on.
+        if disable {
+            defaults.set(true, forKey: Self.holdingKey)
+        }
         guard run(disable) else {
             Diagnostics.log("lid: pmset didn't switch sleep \(disable ? "off" : "on")")
+            if disable {
+                defaults.set(false, forKey: Self.holdingKey)
+            }
             return
         }
         holding = disable
         defaults.set(disable, forKey: Self.holdingKey)
+        guardExit(disable)
         Diagnostics.log(disable ? "lid: sleep off, agents keep working with the lid closed" : "lid: sleep back on")
+    }
+
+    // MARK: The watcher
+
+    /// Which copy has sleep off: the watcher only switches it on if that's still the one it watched.
+    nonisolated static var holderFile: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? Environment.home.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("AgentBuddy/lid-holder")
+    }
+
+    private static var watcher: pid_t = 0
+
+    /// What the watcher runs once the copy it watches is gone: sleep back on.
+    nonisolated static let switchOn = ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "disablesleep", "0"]
+
+    static func exitGuard(_ on: Bool) {
+        if watcher > 0 {
+            kill(watcher, SIGTERM)
+            watcher = 0
+        }
+        let file = holderFile
+        guard on else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        let pid = getpid()
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "\(pid)".write(to: file, atomically: true, encoding: .utf8)
+        watcher = spawnWatcher(watching: pid, holder: file, then: switchOn) ?? 0
+    }
+
+    /// A shell, in a session of its own so it outlives this copy, that waits for `pid` to be gone, then (if the
+    /// holder file still names it) runs `command` and removes the file. Its pid, or nil if it didn't start.
+    nonisolated static func spawnWatcher(watching pid: pid_t, holder: URL, then command: [String]) -> pid_t? {
+        let script = """
+            while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 2; done
+            [ "$(/bin/cat "$2" 2>/dev/null)" = "$1" ] || exit 0
+            shift 2
+            "$@" && /bin/rm -f "$0"
+            """
+        // "$0" is the holder file once shifted: passed again first, so `rm` knows it.
+        let arguments = ["/bin/sh", "-c", script, holder.path, "\(pid)", holder.path] + command
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        for descriptor: Int32 in [0, 1, 2] {
+            posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", descriptor == 0 ? O_RDONLY : O_WRONLY, 0)
+        }
+        let argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        var child: pid_t = 0
+        guard posix_spawn(&child, "/bin/sh", &actions, &attributes, argv, environ) == 0 else { return nil }
+        // Reaped when it ends, killed or done, so it doesn't linger as a zombie.
+        DispatchQueue.global(qos: .utility).async {
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+        }
+        return child
+    }
+
+    /// `pmset -g`: whether SleepDisabled is 1.
+    nonisolated static func sleepDisabledNow() -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["-g"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").contains { line in
+            let words = line.split(separator: " ", omittingEmptySubsequences: true)
+            return words.count >= 2 && words[0] == "SleepDisabled" && words[1] == "1"
+        }
+    }
+
+    /// `pmset sleepnow` if the lid's closed (IOPMrootDomain's AppleClamshellState): no root needed.
+    nonisolated static func sleepIfLidClosed() {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return }
+        defer { IOObjectRelease(root) }
+        let closed = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Bool ?? false
+        guard closed else { return }
+        Diagnostics.log("lid: low on battery with the lid closed: sleeping now")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["sleepnow"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     /// `sudo -n pmset -a disablesleep 1|0`, as the rule allows: never asks for a password.
@@ -179,8 +328,8 @@ enum AdminRule {
 final class LockMessage {
     nonisolated static let helperPath = "/Library/PrivilegedHelperTools/agent-buddy-lock-message"
     nonisolated static let rulePath = "/etc/sudoers.d/agent-buddy-lock-message"
-    static let holdingKey = "lockMessage.holding"
-    static let originalKey = "lockMessage.original"
+    nonisolated static let holdingKey = "lockMessage.holding"
+    nonisolated static let originalKey = "lockMessage.original"
 
     /// Writes the message (nil: none); whether it did (replaced in the self-test).
     var write: (_ text: String?) -> Bool = LockMessage.helper
@@ -205,6 +354,18 @@ final class LockMessage {
             defaults.set(false, forKey: Self.holdingKey)
             defaults.removeObject(forKey: Self.originalKey)
         }
+    }
+
+    /// Yours to put back, if Agent Buddy's lines are still up (taking them down failed); nil, nothing to put back.
+    var leftUp: String?? {
+        defaults.bool(forKey: Self.holdingKey) ? .some(defaults.string(forKey: Self.originalKey)) : nil
+    }
+
+    /// Yours was put back another way (as root, the helper being taken away): nothing left to do.
+    func forget() {
+        defaults.set(false, forKey: Self.holdingKey)
+        defaults.removeObject(forKey: Self.originalKey)
+        shown = nil
     }
 
     /// Agent Buddy's lines under your name; nil takes them away, yours back as it was.
@@ -299,37 +460,74 @@ enum KeepWorking {
         FileManager.default.fileExists(atPath: LidKeeper.rulePath) && LockMessage.installed
     }
 
-    /// Checked with visudo, then put in place, the helper root's in a folder only
-    /// root can write. macOS asks for an admin password. Nil when it worked, else why not.
-    nonisolated static func setUp(user: String = NSUserName()) -> String? {
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-setup-\(UUID().uuidString.prefix(8))")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let lidRule = scratch.appendingPathComponent("sleep"), helper = scratch.appendingPathComponent("helper"),
-            lockRule = scratch.appendingPathComponent("lock")
-        do {
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-            try LidKeeper.rule(user: user).write(to: lidRule, atomically: true, encoding: .utf8)
-            try LockMessage.script.write(to: helper, atomically: true, encoding: .utf8)
-            try LockMessage.rule(user: user).write(to: lockRule, atomically: true, encoding: .utf8)
-        } catch {
-            return "It couldn't be written: \(error.localizedDescription)"
-        }
-        guard AdminRule.check(lidRule.path), AdminRule.check(lockRule.path) else {
-            return "The rules didn't pass visudo's check, so nothing was set up."
-        }
-        let folder = (LockMessage.helperPath as NSString).deletingLastPathComponent
-        return AdminRule.administrator(
-            "/usr/bin/install -m 0440 -o root -g wheel '\(lidRule.path)' '\(LidKeeper.rulePath)' && "
-                + "/usr/bin/install -d -m 0755 -o root -g wheel '\(folder)' && "
-                + "/usr/bin/install -m 0755 -o root -g wheel '\(helper.path)' '\(LockMessage.helperPath)' && "
-                + "/usr/bin/install -m 0440 -o root -g wheel '\(lockRule.path)' '\(LockMessage.rulePath)'")
+    /// A user name as macOS makes them: safe in a sudoers rule as it is.
+    nonisolated static func plainName(_ user: String) -> Bool {
+        !user.isEmpty && !user.hasPrefix("-") && user.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
     }
 
-    /// Takes them away again (macOS asks for an admin password). Sleep back on and
-    /// your lock screen message back first, while the rules still allow it.
-    nonisolated static func remove() -> String? {
-        _ = LidKeeper.pmset(false)
-        return AdminRule.administrator("/bin/rm -f '\(LidKeeper.rulePath)' '\(LockMessage.rulePath)' '\(LockMessage.helperPath)'")
+    /// Text for a root shell without quoting: base64, decoded there.
+    nonisolated static func decoded(_ text: String) -> String {
+        "$(echo \(Data(text.utf8).base64EncodedString()) | /usr/bin/base64 -D)"
+    }
+
+    /// The root command that sets it up: every file written by root, in a folder only root can write,
+    /// checked with visudo there, then put in place. Nothing a program of yours could change in between.
+    nonisolated static func setUpCommand(user: String) -> String {
+        let folder = (LockMessage.helperPath as NSString).deletingLastPathComponent
+        func file(_ name: String, _ text: String) -> String {
+            "echo \(Data(text.utf8).base64EncodedString()) | /usr/bin/base64 -D > \"$d/\(name)\""
+        }
+        return [
+            "d=$(/usr/bin/mktemp -d /tmp/agent-buddy-setup.XXXXXXXX)",
+            "trap '/bin/rm -rf \"$d\"' EXIT",
+            file("sleep", LidKeeper.rule(user: user)),
+            file("helper", LockMessage.script),
+            file("lock", LockMessage.rule(user: user)),
+            "/usr/sbin/visudo -c -q -f \"$d/sleep\"",
+            "/usr/sbin/visudo -c -q -f \"$d/lock\"",
+            "{ [ -d '\(folder)' ] || /usr/bin/install -d -m 0755 -o root -g wheel '\(folder)'; }",
+            "/usr/bin/install -m 0440 -o root -g wheel \"$d/sleep\" '\(LidKeeper.rulePath)'",
+            "/usr/bin/install -m 0755 -o root -g wheel \"$d/helper\" '\(LockMessage.helperPath)'",
+            "/usr/bin/install -m 0440 -o root -g wheel \"$d/lock\" '\(LockMessage.rulePath)'",
+        ].joined(separator: " && ")
+    }
+
+    /// Puts it in place (macOS asks for an admin password). Nil when it worked, else why not.
+    nonisolated static func setUp(user: String = NSUserName()) -> String? {
+        guard plainName(user) else { return "Your user name has characters a sudoers rule can't take, so nothing was set up." }
+        // Checked here first too, for a clear answer before the password's asked.
+        let draft = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-rule-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: draft) }
+        for rule in [LidKeeper.rule(user: user), LockMessage.rule(user: user)] {
+            guard (try? rule.write(to: draft, atomically: true, encoding: .utf8)) != nil, AdminRule.check(draft.path) else {
+                return "The rules didn't pass visudo's check, so nothing was set up."
+            }
+        }
+        return AdminRule.administrator(setUpCommand(user: user))
+    }
+
+    /// The root command that takes it away: sleep back on and your message back first, as root, if Agent
+    /// Buddy still had them, so nothing's left with no rule to undo it.
+    /// - Parameters:
+    ///   - sleep: switch sleep back on (Agent Buddy had it off).
+    ///   - message: your lock screen message to put back (nil: nothing to put back; `.some(nil)`: none).
+    nonisolated static func removeCommand(sleep: Bool, message: String??) -> String {
+        var steps: [String] = []
+        if sleep {
+            steps.append("/usr/bin/pmset -a disablesleep 0")
+        }
+        if let message {
+            let domain = "/Library/Preferences/com.apple.loginwindow"
+            steps.append(message.map { "/usr/bin/defaults write \(domain) LoginwindowText -string \"\(decoded($0))\"" }
+                         ?? "{ /usr/bin/defaults delete \(domain) LoginwindowText 2>/dev/null; true; }")
+        }
+        steps.append("/bin/rm -f '\(LidKeeper.rulePath)' '\(LockMessage.rulePath)' '\(LockMessage.helperPath)'")
+        return steps.joined(separator: "; ")
+    }
+
+    /// Takes them away again (macOS asks for an admin password). Nil when it worked, else why not.
+    nonisolated static func remove(sleep: Bool, message: String??) -> String? {
+        AdminRule.administrator(removeCommand(sleep: sleep, message: message))
     }
 }
 
