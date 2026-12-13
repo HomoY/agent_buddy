@@ -225,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sessionWindows.chooseNewSession = { [weak self] agent, host, folder in self?.newSessions.show(agent: agent, folder: folder, host: host) }
         // Projects: every folder the agents work in, as Claude's projects are (the panel's grid, ⇧⌘P).
         projects.sources = { [weak model] in model?.archive }
+        projects.servers = { [weak model] in model?.settings.remoteHosts ?? [] }
         projects.openSession = { [weak model] session in model?.showWindow(session.id, path: session.path) }
         projects.start = { [weak self] agent, host, folder, prompt in
             self?.sessionWindows.startNew(agent: agent, host: host, folder: folder, prompt: prompt)

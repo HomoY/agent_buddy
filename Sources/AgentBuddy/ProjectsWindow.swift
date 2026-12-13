@@ -117,8 +117,8 @@ final class ProjectsModel: ObservableObject {
     }
 
     /// A folder chosen as a project: listed, and opened.
-    func add(folder: String) {
-        let id = Projects.id(folder: folder, host: nil)
+    func add(folder: String, host: String? = nil) {
+        let id = Projects.id(folder: folder, host: host)
         if project(id) == nil {
             change(id) { $0.added = Date() }
         }
@@ -142,6 +142,8 @@ struct ProjectActions {
     var start: (Agent, String?, String, String) -> Void = { _, _, _, _ in }
     /// Asks for a folder to add as a project.
     var chooseFolder: () -> Void = {}
+    /// The servers Agent Buddy reaches, to add a folder on one.
+    var servers: () -> [String] = { [] }
 }
 
 /// Projects, after Claude's: its projects as cards; one opened, its sessions, a
@@ -160,7 +162,10 @@ final class ProjectsController {
     private(set) lazy var actions = ProjectActions(
         openSession: { [weak self] session in self?.openSession?(session) },
         start: { [weak self] agent, host, folder, prompt in self?.start?(agent, host, folder, prompt) },
-        chooseFolder: { [weak self] in self?.chooseFolder() })
+        chooseFolder: { [weak self] in self?.chooseFolder() },
+        servers: { [weak self] in self?.servers?() ?? [] })
+    /// The servers in Settings › Servers.
+    var servers: (() -> [String])?
 
     /// Reads the sessions again (those changed since).
     func refresh() {
@@ -229,6 +234,9 @@ struct ProjectsHome: View {
     let actions: ProjectActions
     @State private var editing: Project?
 
+    /// A folder on this server being added.
+    @State private var addingOn: String?
+
     var body: some View {
         let shown = model.shown
         VStack(alignment: .leading, spacing: 0) {
@@ -241,17 +249,35 @@ struct ProjectsHome: View {
                         .help("Reading your sessions")
                 }
                 Spacer()
-                Button {
-                    actions.chooseFolder()
-                } label: {
-                    Label("New Project", systemImage: "plus")
+                let servers = actions.servers()
+                if servers.isEmpty {
+                    Button {
+                        actions.chooseFolder()
+                    } label: {
+                        Label("New Project", systemImage: "plus")
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .help("Add a folder as a project, to start sessions in")
+                } else {
+                    // Here, or on one of your servers: a menu where you clicked.
+                    Button {
+                        PointerMenu.show([("Folder on This Mac\u{2026}", { actions.chooseFolder() }), nil]
+                            + servers.map { host in ("Folder on \(host)\u{2026}", { addingOn = host }) })
+                    } label: {
+                        Label("New Project", systemImage: "plus")
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .help("Add a folder as a project, on this Mac or a server, to start sessions in")
                 }
-                .buttonStyle(PrimaryButton())
-                .help("Add a folder as a project, to start sessions in")
             }
             .padding(.horizontal, 28)
             .padding(.top, 22)
             Text("Every folder Claude Code and Codex have worked in, here and on your servers. Open one for its sessions, its instructions and Claude Code's memory of it.")
+                .sheet(item: Binding(get: { addingOn.map(ServerChoice.init) }, set: { addingOn = $0?.host })) { choice in
+                    ServerFolderSheet(host: choice.host, known: model.projects.filter { $0.host == choice.host }.map(\.folder)) { folder in
+                        model.add(folder: folder, host: choice.host)
+                    }
+                }
                 .uiFont(12)
                 .foregroundStyle(Theme.text3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1032,5 +1058,143 @@ struct ProjectFileEditor: View {
         } catch {
             problem = "Couldn't save it: \(error.localizedDescription)"
         }
+    }
+}
+
+/// A server picked for a new project, as a sheet's item.
+struct ServerChoice: Identifiable {
+    let host: String
+    var id: String { host }
+}
+
+/// A folder on a server, typed or picked from those used there, checked over SSH
+/// (and made, if you like) before it's added as a project.
+struct ServerFolderSheet: View {
+    let host: String
+    /// Folders agents have worked in there.
+    let known: [String]
+    let add: (String) -> Void
+    @SwiftUI.Environment(\.dismiss) private var dismiss
+    @State private var path = ""
+    @State private var make = false
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("A folder on \(host)")
+                    .uiFont(15, weight: .bold)
+                Text("Its sessions, instructions and memory show here, read over SSH; new sessions start in it.")
+                    .uiFont(11)
+                    .foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            TextField("~/work/site", text: $path)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12.5, design: .monospaced))
+                .onSubmit(check)
+            if !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Used there")
+                        .uiFont(10.5, weight: .medium)
+                        .foregroundStyle(Theme.text3)
+                    ForEach(suggestions, id: \.self) { folder in
+                        Button(folder) { path = folder }
+                            .buttonStyle(.link)
+                            .uiFont(11, design: .monospaced)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
+            Toggle("Make the folder if it isn't there", isOn: $make)
+                .uiFont(11.5)
+            if let problem {
+                Text(problem)
+                    .uiFont(11.5)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                if busy {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(QuietButton())
+                    .keyboardShortcut(.cancelAction)
+                Button("Add Project", action: check)
+                    .buttonStyle(PrimaryButton())
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(path.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .background(Theme.page)
+    }
+
+    /// The folders used there and the folders they're in, the deeper first, a few.
+    private var suggestions: [String] {
+        var seen = Set<String>()
+        var list: [String] = []
+        for folder in known.sorted() {
+            for candidate in [folder, (folder as NSString).deletingLastPathComponent] where candidate.count > 1 && seen.insert(candidate).inserted {
+                list.append(candidate)
+            }
+        }
+        return Array(list.prefix(6))
+    }
+
+    private func check() {
+        let typed = path.trimmingCharacters(in: .whitespaces)
+        guard !typed.isEmpty, !busy else { return }
+        busy = true
+        problem = nil
+        let (host, make) = (host, make)
+        Task.detached(priority: .userInitiated) {
+            let result = RemoteProjectFiles.folder(host: host, path: typed, make: make)
+            await MainActor.run {
+                busy = false
+                switch result {
+                case .success(let folder):
+                    add(folder)
+                    dismiss()
+                case .failure(let failure):
+                    problem = failure.message + (!make && failure.message.hasPrefix("There's no folder") ? " Tick the box to make it." : "")
+                }
+            }
+        }
+    }
+}
+
+/// A native menu where the pointer is, for a button that offers a few choices.
+@MainActor
+enum PointerMenu {
+    private final class Choice: NSObject {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func choose() { action() }
+    }
+
+    /// Each item a title and what it does; nil, a line between.
+    static func show(_ items: [(String, () -> Void)?]) {
+        let menu = NSMenu()
+        var choices: [Choice] = []
+        for item in items {
+            guard let (title, action) = item else {
+                menu.addItem(.separator())
+                continue
+            }
+            let choice = Choice(action)
+            choices.append(choice)
+            let entry = NSMenuItem(title: title, action: #selector(Choice.choose), keyEquivalent: "")
+            entry.target = choice
+            menu.addItem(entry)
+        }
+        // Until it closes: the choices live as long as the menu's open.
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        withExtendedLifetime(choices) {}
     }
 }

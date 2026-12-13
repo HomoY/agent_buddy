@@ -87,6 +87,11 @@ enum ProjectsSelfTest {
                         to: folder.appendingPathComponent("editor.png"))
             }
             model.open = nil
+            // With servers: New Project on one, and its sheet.
+            picture(ProjectsView(model: model, actions: ProjectActions(servers: { ["gpu-box", "build-server"] })).background(Theme.page),
+                    size: NSSize(width: 980, height: 240), to: folder.appendingPathComponent("projects-servers.png"))
+            picture(ServerFolderSheet(host: "gpu-box", known: ["/srv/ml", "/home/me/site"]) { _ in }, size: NSSize(width: 460, height: 340),
+                    to: folder.appendingPathComponent("server-folder.png"))
         }
         print(failures == 0 ? "Projects self-test passed." : "\(failures) projects check(s) failed.")
         return failures == 0 ? 0 : 1

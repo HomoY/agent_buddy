@@ -59,6 +59,17 @@ public enum RemoteProjectFiles {
         run(host: host, ["op": "forget", "path": path], transport: transport).map { $0["moved"].string ?? "" }
     }
 
+    /// A folder on the server, as its full path (`~` and `..` worked out), if it's
+    /// there; made first if `make`. A new project is added by it.
+    public static func folder(host: String, path: String, make: Bool, transport: [String]? = nil) -> Result<String, ReadError> {
+        run(host: host, ["op": "folder", "path": path, "make": make], transport: transport).flatMap { answer in
+            guard answer["isDir"].bool == true, let full = answer["path"].string else {
+                return .failure(ReadError("There's no folder \(path) on \(host)."))
+            }
+            return .success(full)
+        }
+    }
+
     static func run(host: String, _ request: [String: Any], transport: [String]?) -> Result<JSON, ReadError> {
         let transport = transport ?? RemoteTokenSource.ssh(host)
         guard let data = try? JSONSerialization.data(withJSONObject: request), let program = transport.first else {
@@ -140,6 +151,11 @@ try:
                 os.chmod(draft, os.stat(path).st_mode & 0o7777)
             os.replace(draft, path)
             answer({"modified": os.stat(path).st_mtime})
+    elif op == "folder":
+        path = os.path.abspath(os.path.expanduser(req["path"]))
+        if req.get("make") and not os.path.exists(path):
+            os.makedirs(path)
+        answer({"path": path, "isDir": os.path.isdir(path)})
     elif op == "forget":
         path = os.path.expanduser(req["path"])
         folder = os.path.join(os.path.dirname(os.path.dirname(path)), "memory-forgotten")

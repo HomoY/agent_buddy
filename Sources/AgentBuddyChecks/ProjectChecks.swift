@@ -179,6 +179,15 @@ func checkRemoteProjectFiles() {
     let kept = memory.deletingLastPathComponent().appendingPathComponent("memory-forgotten/deploys.md").path
     check((try? moved.get()) == kept && !manager.fileExists(atPath: deploys) && manager.fileExists(atPath: kept),
           "forgetting moves it out of Claude Code's way, into memory-forgotten beside it")
+    check((try? RemoteProjectFiles.folder(host: "gpu", path: "~/work/site/..", make: false, transport: transport).get()) == home.appendingPathComponent("work").path,
+          "a folder there, as its full path, ~ and .. worked out")
+    if case .failure(let missing) = RemoteProjectFiles.folder(host: "gpu", path: "~/work/new", make: false, transport: transport) {
+        check(missing.message == "There's no folder ~/work/new on gpu.", "one that isn't there: said so, nothing made")
+    } else {
+        check(false, "one that isn't there: said so, nothing made")
+    }
+    check((try? RemoteProjectFiles.folder(host: "gpu", path: "~/work/new", make: true, transport: transport).get()) == home.appendingPathComponent("work/new").path
+          && manager.fileExists(atPath: home.appendingPathComponent("work/new").path), "made, when asked")
     if case .failure(let problem) = RemoteProjectFiles.read(host: "gpu", path: deploys, transport: ["/usr/bin/false"]) {
         check(problem.message.hasPrefix("gpu:"), "a server that fails says so: \(problem.message)")
     } else {
