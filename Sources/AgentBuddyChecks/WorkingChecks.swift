@@ -94,3 +94,51 @@ func checkWorking() {
     check(Set(kept.map(\.sessionID)) == ["busy", "long-build", "server-busy"],
           "quiet 20 minutes: over, unless its process still runs (up to 3 hours): \(kept.map(\.sessionID))")
 }
+
+/// A Claude Code session's background agents and workflow runs, still going after its turn.
+func checkBackgroundWork() {
+    print("Background work")
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("ab-background-\(UUID().uuidString.prefix(8))")
+    defer { try? manager.removeItem(at: root) }
+    let log = root.appendingPathComponent("s1.jsonl")
+    let session = root.appendingPathComponent("s1")
+    let subagents = session.appendingPathComponent("subagents")
+    func write(_ text: String, _ url: URL, ago: TimeInterval = 0) {
+        try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        try? manager.setAttributes([.modificationDate: Date().addingTimeInterval(-ago)], ofItemAtPath: url.path)
+    }
+    write("{}\n", log)
+    check(BackgroundWork.active(log: log.path) == nil, "no subagents folder: nothing in the background")
+
+    // A background agent at work, and one finished.
+    write("{\"agentType\":\"general-purpose\"}", subagents.appendingPathComponent("agent-a1.meta.json"))
+    write("{}\n", subagents.appendingPathComponent("agent-a1.jsonl"), ago: 30)
+    write("{\"finished\":true}", subagents.appendingPathComponent("agent-a2.meta.json"))
+    write("{}\n", subagents.appendingPathComponent("agent-a2.jsonl"))
+    var active = BackgroundWork.active(log: log.path)
+    check(active?.agents == 1 && active?.workflows.isEmpty == true && active?.what == "a background agent",
+          "a background agent still at work counts; a finished one doesn't")
+
+    // A workflow run going, and one with its result written.
+    let runs = subagents.appendingPathComponent("workflows")
+    write("{\"type\":\"launched\"}\n", runs.appendingPathComponent("wf_run1/journal.jsonl"), ago: 10)
+    write("{}\n", runs.appendingPathComponent("wf_run1/agent-b1.jsonl"), ago: 5)
+    write("// script", session.appendingPathComponent("workflows/scripts/polish-loop-wf_run1.js"))
+    write("{}\n", runs.appendingPathComponent("wf_run2/agent-c1.jsonl"))
+    write("{\"status\":\"completed\"}", session.appendingPathComponent("workflows/wf_run2.json"))
+    active = BackgroundWork.active(log: log.path)
+    check(active?.workflows == ["polish-loop"] && active?.agents == 1 && active?.what == "polish-loop workflow",
+          "a workflow run going counts, named from its script; one with its result written doesn't: \(active?.workflows ?? [])")
+    if let active {
+        check(Date().timeIntervalSince(active.lastWrite) < 10, "when it last wrote: the newest of them")
+    }
+
+    // Quiet too long: Claude Code may have quit without saying.
+    try? manager.setAttributes([.modificationDate: Date().addingTimeInterval(-WorkingRule.quiet - 60)], ofItemAtPath: subagents.appendingPathComponent("agent-a1.jsonl").path)
+    for name in ["journal.jsonl", "agent-b1.jsonl"] {
+        try? manager.setAttributes([.modificationDate: Date().addingTimeInterval(-WorkingRule.quiet - 60)], ofItemAtPath: runs.appendingPathComponent("wf_run1/\(name)").path)
+    }
+    check(BackgroundWork.active(log: log.path) == nil, "all of it quiet for \(Int(WorkingRule.quiet / 60)) minutes: over")
+}

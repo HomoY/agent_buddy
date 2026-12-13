@@ -766,9 +766,12 @@ final class AppModel: ObservableObject {
     /// Asks the watcher who's in a turn; a session quiet a while counts only if
     /// its agent's process is still there (on this Mac).
     func refreshWorking() {
-        let others = logWatcher
+        let (watcher, others) = (watcher, logWatcher)
         watcher.workingSessions { [weak self] watched in
-            others.workingSessions { more in self?.refreshWorking(watched + more) }
+            // Claude Code's background agents and workflow runs, after its turn's over.
+            watcher.backgroundSessions { background in
+                others.workingSessions { more in self?.refreshWorking(watched + background + more) }
+            }
         }
     }
 

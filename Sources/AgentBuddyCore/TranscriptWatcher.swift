@@ -441,6 +441,23 @@ public final class TranscriptWatcher {
         }
     }
 
+    /// Claude Code sessions on this Mac whose turn is over but whose background
+    /// agents or workflow runs still work, with when those last wrote. Called
+    /// back on the watcher's queue.
+    public func backgroundSessions(now: Date = Date(), _ reply: @escaping ([WorkingSession]) -> Void) {
+        queue.async {
+            let found = self.files.values.compactMap { file -> WorkingSession? in
+                guard file.workingSince == nil, file.source == nil, file.tracker.agent == .claude else { return nil }
+                let session = file.tracker.session
+                guard !session.isSubagent, let work = BackgroundWork.active(log: file.path, now: now) else { return nil }
+                return WorkingSession(
+                    agent: .claude, source: nil, sessionID: session.id, name: session.name, folder: session.folder,
+                    task: work.what, since: work.since, lastWork: work.lastWrite)
+            }
+            reply(found)
+        }
+    }
+
     /// A line is news when it was written after this app started, around when
     /// its file was first seen, and within the last five minutes.
     /// Whether a turn is a copy: it finished before its log was made, and the log

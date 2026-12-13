@@ -754,7 +754,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
-        case .general: return "Updates, agents to track, selections, keeping agents working, and startup"
+        case .general: return "How often limits refresh, updates, agents to track, selections, keeping agents working, and startup"
         case .reminders: return "Which reminders come, and how"
         case .appearance: return "Light or dark, transparency, the menu bar and floating panel, and text sizes"
         case .servers: return "Agents on your servers, over SSH"
@@ -963,7 +963,17 @@ struct SettingsPage: View {
 
     @ViewBuilder
     private var general: some View {
-        // First: whether Agent Buddy looks for new versions at all.
+        // First: how often the limits are read.
+        group("Limits") {
+            row("Refresh limits every") {
+                Picker("Refresh every", selection: $settings.refreshMinutes) {
+                    ForEach([1, 2, 5, 10, 15], id: \.self) { minutes in
+                        Text("\(minutes) min").tag(minutes)
+                    }
+                }
+            }
+        }
+        // Then whether Agent Buddy looks for new versions at all.
         UpdatesSettings(updater: Updater.shared)
         group("Agents to track") {
             Toggle("Claude", isOn: $settings.trackClaude)
@@ -995,13 +1005,6 @@ struct SettingsPage: View {
             WhileWorkingSettings()
         }
         group("Startup") {
-            row("Refresh limits every") {
-                Picker("Refresh every", selection: $settings.refreshMinutes) {
-                    ForEach([1, 2, 5, 10, 15], id: \.self) { minutes in
-                        Text("\(minutes) min").tag(minutes)
-                    }
-                }
-            }
             Toggle("Launch at login", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { enabled in
                     loginError = LoginItem.set(enabled)

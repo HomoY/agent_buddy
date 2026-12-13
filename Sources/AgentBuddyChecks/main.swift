@@ -1524,6 +1524,7 @@ if arguments.first == "--stats" {
     checkJobTokens()
     checkTokenGroups()
     checkWorking()
+    checkBackgroundWork()
     checkRemoteHistory()
     checkPromptSender()
     checkSendOptions()

@@ -15,8 +15,11 @@ enum WorkingCommand {
         }
         let box = Box()
         watcher.workingSessions { sessions in
-            box.sessions = sessions
-            done.signal()
+            // With Claude Code's background agents and workflow runs, after its turn's over.
+            watcher.backgroundSessions { background in
+                box.sessions = sessions + background
+                done.signal()
+            }
         }
         _ = done.wait(timeout: .now() + 10)
         let table = ProcessTable.snapshot()
@@ -33,6 +36,7 @@ enum WorkingCommand {
             }
         }
         if !working.isEmpty {
+            print("Lock screen message would be: " + (LockMessage.text(working, awake: nil) ?? "").replacingOccurrences(of: "\n", with: " / "))
             print("Keep awake would hold: Agent Buddy: " + working.map(\.label).joined(separator: ", ") + (working.count == 1 ? " is working" : " are working"))
             print("Lock screen would show: \(LockScreenStatus.title(working))")
             for line in LockScreenStatus.body(working, now: now).split(separator: "\n") {
