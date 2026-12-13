@@ -115,7 +115,7 @@ Drawn from made-up sample jobs. Each folder under [`docs/tour`](docs/tour) has i
 **Included:** a double click on the floating panel: New Session, Projects, Token Usage, Agent Windows and Settings, each a page beside a sidebar, with your limits at its foot.<br>
 **Here we show how to:** find everything that isn't your limits in one place, as Typeless lays out its own.
 
-<img src="docs/tour/6-window/tokens.png" width="860" alt="Agent Buddy's window: Token Usage, with tiles, a chart, tokens by agent, project and place, the biggest jobs and every model">
+<img src="docs/tour/6-window/tokens.png" width="860" alt="Agent Buddy's window: Token Usage, with tiles, a chart, each agent with its models beside the biggest jobs, and sessions and projects">
 
 ## Agents it supports
 
@@ -231,7 +231,7 @@ For a job on a server, Agent Buddy fetches the history over SSH, as it does for 
 
 ## Token statistics
 
-Click the chart button at the top of the popover to see how many tokens your agents used. Choose **Today**, **7 days** or **30 days**. Agent Buddy's window has the whole of it (**Token Usage**, or ⧉ beside the chart button): the period's totals as tiles, a taller chart with its legend, tokens by agent and by where they were used, the biggest jobs (click one for its prompt), each session and project opened down to each job, and every model's input, output and cache tokens as a table.
+Click the chart button at the top of the popover to see how many tokens your agents used. Choose **Today**, **7 days** or **30 days**. Agent Buddy's window has the whole of it (**Token Usage**, or ⧉ beside the chart button): the period's totals as tiles, a taller chart with its legend, each agent with its models (point at a model for its input, output and cache) beside the biggest jobs (click one for its prompt), tokens by where they were used, and each session and project opened down to each job.
 
 - **Total:** the period's total, with an average per day for 7 and 30 days.
 - **Agents:** each agent's tokens and share.

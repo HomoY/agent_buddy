@@ -4,9 +4,8 @@ import SwiftUI
 
 /// Agent Buddy's window › Token Usage: the popover's statistics, whole. The
 /// period's totals as tiles; the chart, its legend and what a column holds;
-/// where the tokens went (by agent, where they were used); the biggest jobs;
-/// each session and project, opened down to each job; and every model's tokens
-/// as a table.
+/// each agent with its models beside the biggest jobs, as tall as each other;
+/// where they were used; and each session and project, opened down to each job.
 struct TokenUsagePage: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
@@ -66,15 +65,16 @@ struct TokenUsagePage: View {
         VStack(alignment: .leading, spacing: 14) {
             tiles(summary)
             chart(summary)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
+            // Side by side, as tall as each other.
+            HStack(alignment: .top, spacing: 14) {
                 agents(summary)
-                if summary.bySource.count > 1 || !settings.remoteHosts.isEmpty {
-                    places(summary)
-                }
                 biggest(jobs)
             }
+            .fixedSize(horizontal: false, vertical: true)
+            if summary.bySource.count > 1 || !settings.remoteHosts.isEmpty {
+                places(summary)
+            }
             TokenBreakdown(jobs: jobs, loading: model.jobUsage.loading, byProject: byProject, open: open)
-            models(summary)
         }
         .padding(.horizontal, 28)
         .padding(.top, 8)
@@ -193,10 +193,16 @@ struct TokenUsagePage: View {
             let value = summary.byAgent[agent]?.total ?? 0
             return value > 0 ? (agent, value) : nil
         }
-        return section("By agent", empty: rows.isEmpty ? "No tokens in this period." : nil) {
+        return section("By agent and model", note: "Point at a model for its input, output and cache.",
+                       empty: rows.isEmpty ? "No tokens in this period." : nil, tall: true) {
             ForEach(rows, id: \.0) { agent, value in
-                ShareRow(name: agent.clientName, value: value, total: total, color: agent.chartColor) {
-                    RoundedRectangle(cornerRadius: 2).fill(agent.chartColor).frame(width: 10, height: 10)
+                VStack(alignment: .leading, spacing: 3) {
+                    ShareRow(name: agent.clientName, value: value, total: total, color: agent.chartColor) {
+                        RoundedRectangle(cornerRadius: 2).fill(agent.chartColor).frame(width: 10, height: 10)
+                    }
+                    ForEach(summary.models.filter { $0.agent == agent }) { usage in
+                        modelRow(usage, total: total)
+                    }
                 }
             }
         }
@@ -221,7 +227,7 @@ struct TokenUsagePage: View {
 
     private func biggest(_ jobs: [JobTokens]) -> some View {
         let top = jobs.sorted { $0.tokens.total > $1.tokens.total }.prefix(6)
-        return section("Biggest jobs", note: "Click one for its prompt and answer.", empty: top.isEmpty ? (model.jobUsage.loading ? "Reading the jobs\u{2026}" : "No jobs in this period.") : nil) {
+        return section("Biggest jobs", note: "Click one for its prompt and answer.", empty: top.isEmpty ? (model.jobUsage.loading ? "Reading the jobs\u{2026}" : "No jobs in this period.") : nil, tall: true) {
             ForEach(Array(top)) { job in
                 Hovering { hovered in
                     HStack(spacing: 9) {
@@ -253,61 +259,36 @@ struct TokenUsagePage: View {
         }
     }
 
-    // MARK: Every model
-
-    private func models(_ summary: StatsSummary) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Models")
-                .uiFont(13, weight: .bold)
-                .foregroundStyle(Theme.text)
-            if summary.models.isEmpty {
-                Text("No tokens in this period.")
-                    .uiFont(12)
-                    .foregroundStyle(Theme.text3)
-            } else {
-                Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 7) {
-                    GridRow {
-                        Text("Model").gridColumnAlignment(.leading)
-                        Text("Input")
-                        Text("Output")
-                        Text("Cache write")
-                        Text("Cache read")
-                        Text("Total")
-                    }
-                    .uiFont(11, weight: .medium)
-                    .foregroundStyle(Theme.text3)
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    ForEach(summary.models) { usage in
-                        GridRow {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 2).fill(usage.agent.chartColor).frame(width: 8, height: 8)
-                                Text(usage.model)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            .gridColumnAlignment(.leading)
-                            .help("\(usage.agent.clientName): \(usage.model)")
-                            Text(TokenStatistics.compact(usage.counts.input))
-                            Text(TokenStatistics.compact(usage.counts.output))
-                            Text(TokenStatistics.compact(usage.counts.cacheWrite))
-                            Text(TokenStatistics.compact(usage.counts.cacheRead))
-                            Text(TokenStatistics.compact(usage.counts.total))
-                                .fontWeight(.semibold)
-                        }
-                        .uiFont(12, digits: true)
-                        .foregroundStyle(Theme.text)
-                    }
-                }
-            }
+    /// A model under its agent: its tokens and share; its kinds when pointed at.
+    private func modelRow(_ usage: ModelUsage, total: Int) -> some View {
+        HStack(spacing: 7) {
+            Text(usage.model)
+                .uiFont(11)
+                .foregroundStyle(Theme.text2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 6)
+            Text(TokenStatistics.compact(usage.counts.total))
+                .uiFont(11, digits: true)
+                .foregroundStyle(Theme.text2)
+            Text(Self.share(usage.counts.total, of: total))
+                .uiFont(10.5, digits: true)
+                .foregroundStyle(Theme.text3)
+                .frame(width: 34, alignment: .trailing)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 16)
+        .padding(.leading, 17)
+        .help([
+            "\(usage.agent.clientName): \(usage.model)",
+            "Input \(TokenStatistics.compact(usage.counts.input)) \u{00B7} Output \(TokenStatistics.compact(usage.counts.output))",
+            "Cache write \(TokenStatistics.compact(usage.counts.cacheWrite)) \u{00B7} Cache read \(TokenStatistics.compact(usage.counts.cacheRead))",
+        ].joined(separator: "\n"))
     }
 
     // MARK: Parts
 
-    private func section<Rows: View>(_ title: String, note: String? = nil, empty: String?, @ViewBuilder rows: () -> Rows) -> some View {
+    /// - Parameter tall: as tall as the row it's in, beside another.
+    private func section<Rows: View>(_ title: String, note: String? = nil, empty: String?, tall: Bool = false,
+                                     @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -330,7 +311,7 @@ struct TokenUsagePage: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: tall ? .infinity : nil, alignment: .topLeading)
         .card(radius: 16)
     }
 

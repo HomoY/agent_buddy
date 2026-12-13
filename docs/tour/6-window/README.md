@@ -9,7 +9,7 @@ While the window is open, Agent Buddy is in the Dock and in **⌘Tab** like any 
 
 <img src="tokens.png" width="860" alt="Token Usage">
 
-- **Token Usage:** the period's totals as tiles (tokens, with a day's average; input, output, cache write and cache read, each with its share), a taller chart by hour or day with each agent's colour named (point at a column for its numbers), tokens **by agent** and **where** (this Mac or a server), the **biggest jobs** (click one for its prompt and answer), **sessions and projects**, and every **model**'s tokens as a table. **Today**, **7 days** or **30 days**; ↻ counts again.
+- **Token Usage:** the period's totals as tiles (tokens, with a day's average; input, output, cache write and cache read, each with its share), a taller chart by hour or day with each agent's colour named (point at a column for its numbers), each **agent with its models** (point at a model for its input, output and cache) beside the **biggest jobs** (click one for its prompt and answer), as tall as each other, tokens by **where** (this Mac or a server), and **sessions and projects**. **Today**, **7 days** or **30 days**; ↻ counts again.
   - **Sessions and projects:** **By session**, each session of the period with its tokens and share; open one for each model's tokens, a link to its agent window, and its jobs; open a job for each model's tokens and a link to its prompt. **By project**, each folder (here or on a server) with its sessions, to open the same way.
 
 <img src="tokens-sessions.png" width="640" alt="Token Usage: sessions and projects, a project opened down to a job">
