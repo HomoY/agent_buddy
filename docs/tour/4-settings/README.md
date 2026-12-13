@@ -44,6 +44,7 @@ Click the gear at the top of the popover.
 - **Light and dark:** System, Light or Dark, for all of Agent Buddy.
 - **Transparency:** how see-through the floating panel and agent windows are.
 - **Agent windows: glass and tabs:** frosted glass (what's behind an agent window shows through, blurred; on unless you turn it off), and new agent windows opened as tabs of one window.
+- **Agent cartoons:** each agent as a cartoon of Agent Buddy's own beside its numbers in the floating panel (Claude with a spark, Codex a screen for a face, Copilot goggles…), standing still while it's idle and running on little feet while it works. Either way, an agent at work has … after its name in the panel.
 - **General display:** the size (85% to 150%) and typeface (System, Serif or Mono) of the popover, floating panel, statistics, settings and reminder cards.
 
 **Included:** agent windows as frosted glass, in dark, and in their own text size and typeface.<br>

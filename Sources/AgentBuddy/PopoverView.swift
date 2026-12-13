@@ -1116,6 +1116,11 @@ struct SettingsPage: View {
             }
             Toggle("Show the floating panel", isOn: $settings.showFloatingPanel)
         }
+        group("Agent cartoons",
+              note: "Each agent's own, in its colour, beside its numbers in the floating panel: standing still, and running while it works. Either way, an agent at work has \u{2026} after its name.") {
+            Toggle("Show a cartoon for each agent in the floating panel", isOn: $settings.cartoons)
+            CartoonPreview()
+        }
         TextSettings()
     }
 
@@ -1268,5 +1273,29 @@ struct WhileWorkingSettings: View {
                 model.applyWorking()
             }
         }
+    }
+}
+
+/// Settings › Appearance: every agent's cartoon, standing, and running as it does while it works.
+struct CartoonPreview: View {
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+            GridRow {
+                Text("Idle")
+                ForEach(Agent.allCases) { agent in
+                    AgentCartoon(agent: agent, running: false, size: 30)
+                        .help(agent.clientName)
+                }
+            }
+            GridRow {
+                Text("Working")
+                ForEach(Agent.allCases) { agent in
+                    AgentCartoon(agent: agent, running: true, size: 30)
+                        .help("\(agent.clientName), working")
+                }
+            }
+        }
+        .uiFont(10.5)
+        .foregroundStyle(.secondary)
     }
 }

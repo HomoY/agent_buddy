@@ -14,6 +14,7 @@ func hudColor(_ severity: Severity?) -> Color {
 
 /// The floating panel's numbers: the same as the menu bar's, a little larger,
 /// e.g. CLAUDE 5h 29% wk 14% · GPT 33% · COPILOT 27%, then the finished-jobs number.
+/// An agent at work has "…" after its name, and its cartoon runs, if shown.
 struct FloatingHUDView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
@@ -27,28 +28,12 @@ struct FloatingHUDView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(segments, id: \.agent) { segment in
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Circle().fill(segment.agent.chartColor).frame(width: 6, height: 6)
-                        Text(segment.label)
-                            .uiFont(9, weight: .semibold)
-                            .kerning(0.4)
-                            .foregroundStyle(.secondary)
+                let working = model.working.contains { $0.agent == segment.agent }
+                HStack(alignment: .center, spacing: 6) {
+                    if settings.cartoons {
+                        AgentCartoon(agent: segment.agent, running: working, size: 28)
                     }
-                    HStack(spacing: 8) {
-                        ForEach(Array(segment.values.enumerated()), id: \.offset) { _, value in
-                            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                if let tag = value.tag {
-                                    Text(tag)
-                                        .uiFont(10, weight: .semibold)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(value.text)
-                                    .uiFont(15, weight: .semibold, digits: true)
-                                    .foregroundColor(hudColor(value.severity))
-                            }
-                        }
-                    }
+                    numbers(segment, working: working)
                 }
             }
             if let badge = MenuBarRenderer.badgeText(model.jobWindows.count) {
@@ -68,6 +53,40 @@ struct FloatingHUDView: View {
             RoundedRectangle(cornerRadius: FloatingHUDController.cornerRadius, style: .continuous)
                 .strokeBorder(Theme.border, lineWidth: 1))
         .fixedSize()
+    }
+
+    /// An agent's name ("…" after it while it works) over its numbers.
+    private func numbers(_ segment: MenuBarRenderer.Segment, working: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                if !settings.cartoons {
+                    Circle().fill(segment.agent.chartColor).frame(width: 6, height: 6)
+                }
+                HStack(spacing: 0) {
+                    Text(segment.label)
+                        .kerning(0.4)
+                    if working {
+                        WorkingDots()
+                    }
+                }
+                .uiFont(9, weight: .semibold)
+                .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                ForEach(Array(segment.values.enumerated()), id: \.offset) { _, value in
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        if let tag = value.tag {
+                            Text(tag)
+                                .uiFont(10, weight: .semibold)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(value.text)
+                            .uiFont(15, weight: .semibold, digits: true)
+                            .foregroundColor(hudColor(value.severity))
+                    }
+                }
+            }
+        }
     }
 }
 

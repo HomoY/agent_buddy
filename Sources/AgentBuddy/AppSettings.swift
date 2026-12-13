@@ -105,6 +105,8 @@ final class AppSettings: ObservableObject {
     @Published var windowOpacity: Double { didSet { defaults.set(windowOpacity, forKey: "display.windowOpacity") } }
     /// Agent windows opened as tabs of one window.
     @Published var windowTabs: Bool { didSet { defaults.set(windowTabs, forKey: "display.windowTabs") } }
+    /// Each agent as a cartoon in the floating panel, running while it works.
+    @Published var cartoons: Bool { didSet { defaults.set(cartoons, forKey: "display.cartoons") } }
     /// Agent windows as frosted glass: what's behind them shows through, blurred.
     @Published var windowGlass: Bool { didSet { defaults.set(windowGlass, forKey: FrostedGlass.key) } }
     /// Servers whose Claude Code, Codex and Copilot tokens are counted over SSH.
@@ -159,7 +161,7 @@ final class AppSettings: ObservableObject {
             "awake.enabled": false,
             "codex.resets": true, "notify.codexResets": false,
             "selection.context": true, "selection.editors": false,
-            "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, FrostedGlass.key: true,
+            "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, "display.cartoons": false, FrostedGlass.key: true,
         ])
         refreshMinutes = max(1, defaults.integer(forKey: "refreshMinutes"))
         checkUpdates = defaults.bool(forKey: "updates.check")
@@ -188,6 +190,7 @@ final class AppSettings: ObservableObject {
         floatingOpacity = min(1, max(0.4, defaults.double(forKey: "display.floatingOpacity")))
         windowOpacity = min(1, max(0.4, defaults.double(forKey: "display.windowOpacity")))
         windowTabs = defaults.bool(forKey: "display.windowTabs")
+        cartoons = defaults.bool(forKey: "display.cartoons")
         windowGlass = defaults.bool(forKey: FrostedGlass.key)
         // The earlier "Show usage in" setting, if it was ever changed, carries over.
         let earlier = defaults.string(forKey: "placement")

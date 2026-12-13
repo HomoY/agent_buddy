@@ -82,6 +82,32 @@ enum HubSelfTest {
                     ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: 760),
                                              to: folder.appendingPathComponent("hub-\(page.rawValue)\(dark ? "-dark" : "").png"), dark: dark)
                 }
+                // The cartoons, large: standing, then each step of the stride; and the floating panel with them, Claude at work.
+                if page == .newSession {
+                    for dark in [false, true] {
+                        let grid = Grid(horizontalSpacing: 14, verticalSpacing: 10) {
+                            ForEach(Agent.allCases) { agent in
+                                GridRow {
+                                    Text(agent.clientName).uiFont(13).foregroundStyle(Theme.text)
+                                    AgentCartoon(agent: agent, running: false, size: 72)
+                                    ForEach(0..<4, id: \.self) { step in
+                                        AgentCartoon(agent: agent, running: true, size: 72, step: step)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .background(Theme.page)
+                        ProjectsSelfTest.picture(grid, size: NSSize(width: 640, height: 720), to: folder.appendingPathComponent("cartoons\(dark ? "-dark" : "").png"), dark: dark)
+                    }
+                    settings.cartoons = true
+                    model.preview(working: [WorkingSession(agent: .claude, source: nil, sessionID: "c", name: nil, folder: "/w/shop",
+                                                           since: Date(), lastWork: Date())], keepingAwake: true)
+                    ProjectsSelfTest.picture(FloatingHUDView().environmentObject(model).environmentObject(settings).padding(20).background(Theme.page),
+                                             size: NSSize(width: 520, height: 110), to: folder.appendingPathComponent("panel-cartoons.png"))
+                    settings.cartoons = false
+                    model.preview(working: [], keepingAwake: false)
+                }
                 // Each tab of Settings, as the window shows it.
                 if page == .settings {
                     for tab in SettingsTab.allCases {
