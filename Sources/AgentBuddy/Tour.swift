@@ -458,16 +458,10 @@ final class Tour: NSObject, NSApplicationDelegate {
             (StatisticsPage(period: .week, hovered: 5), [String](), "Day by day", "Each agent in its own colour. Point at a day for its numbers."),
             (StatisticsPage(period: .month), [String](), "30 days", "A month at a glance."),
             (StatisticsPage(period: .week, asTable: true), [String](), "As a table", "Every model's tokens, to compare."),
-            (StatisticsPage(period: .week, byJob: true), ["By job"], "By job", "Each job of the period with its tokens, newest or most first."),
         ] {
             if let shot = await shot(page.frame(width: 350), mark: mark, title: title, detail: detail) {
                 shots.append(shot)
             }
-        }
-        let open = model.jobUsage.jobs(.week, now: Date()).max { $0.usage.count < $1.usage.count }.map { Set([$0.id]) } ?? []
-        if let shot = await shot(StatisticsPage(period: .week, byJob: true, openJobs: open).frame(width: 350), title: "A job, opened",
-                                 detail: "Its models' input, output, cache write and cache read, and a link to its prompt.") {
-            shots.append(shot)
         }
         write(shots, to: "3-token-usage/tokens.gif")
     }

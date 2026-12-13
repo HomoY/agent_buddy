@@ -53,30 +53,21 @@ struct StatisticsPage: View {
     @State private var period: StatsPeriod
     @State private var hovered: Int?
     @State private var asTable: Bool
-    /// Totals, or each job with its tokens.
-    @State private var byJob: Bool
-    /// Jobs shown open at first (the snapshot mode).
-    private let openJobs: Set<String>
     private let ticker = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     /// Starts on today's chart; snapshots can start elsewhere.
-    init(period: StatsPeriod = .day, hovered: Int? = nil, asTable: Bool = false, byJob: Bool = false, openJobs: Set<String> = []) {
+    init(period: StatsPeriod = .day, hovered: Int? = nil, asTable: Bool = false) {
         _period = State(initialValue: period)
         _hovered = State(initialValue: hovered)
         _asTable = State(initialValue: asTable)
-        _byJob = State(initialValue: byJob)
-        self.openJobs = openJobs
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PillPicker(choices: [(false, "Totals"), (true, "By job")], selection: $byJob, stretch: true)
             PillPicker(choices: [(StatsPeriod.day, "Today"), (.week, "7 days"), (.month, "30 days")], selection: $period, stretch: true)
                 .onChange(of: period) { _ in hovered = nil }
 
-            if byJob {
-                JobsTokenList(store: model.jobUsage, period: period, expanded: openJobs)
-            } else if let entries = model.tokenEntries {
+            if let entries = model.tokenEntries {
                 let summary = TokenStatistics.summary(entries, period: period, now: model.now)
                 VStack(alignment: .leading, spacing: 10) {
                     // Each part on a card of its own, as Typeless lays out a page.
@@ -121,13 +112,7 @@ struct StatisticsPage: View {
         }
         .padding(12)
         .onAppear { model.refreshTokens() }
-        .onReceive(ticker) { _ in
-            if byJob {
-                model.jobUsage.refresh(archive: model.archive)
-            } else {
-                model.refreshTokens()
-            }
-        }
+        .onReceive(ticker) { _ in model.refreshTokens() }
     }
 
     // MARK: - Parts

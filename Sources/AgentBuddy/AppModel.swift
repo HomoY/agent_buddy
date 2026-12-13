@@ -173,7 +173,7 @@ final class AppModel: ObservableObject {
     var onJobFinished: ((_ key: String) -> Void)?
     /// Every agent window that finished a job, kept when the list is cleared.
     @Published private(set) var archive = SessionArchive()
-    /// Each job's tokens, for Token usage ▸ By job.
+    /// Each job's tokens, for the biggest jobs on Agent Buddy's Token Usage page.
     let jobUsage = JobUsageStore()
     /// The agents in the middle of a turn now.
     @Published private(set) var working: [WorkingSession] = []

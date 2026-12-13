@@ -74,10 +74,10 @@ Drawn from made-up sample jobs. Each folder under [`docs/tour`](docs/tour) has i
 
 ### Token usage summary ([more](docs/tour/3-token-usage/README.md))
 
-**Included:** today, 7 days and 30 days by agent, model and server, day-by-day charts, a table, and tokens by job.<br>
-**Here we show how to:** see where your tokens went, and which jobs used the most.
+**Included:** today, 7 days and 30 days by agent, model and server, day-by-day charts, and a table.<br>
+**Here we show how to:** see where your tokens went.
 
-<img src="docs/tour/3-token-usage/tokens.gif" width="582" alt="Token usage today, by day, as a table and by job">
+<img src="docs/tour/3-token-usage/tokens.gif" width="582" alt="Token usage today, by day and as a table">
 
 ### Settings ([more](docs/tour/4-settings/README.md))
 
@@ -236,7 +236,7 @@ Click the chart button at the top of the popover to see how many tokens your age
 - **Kinds:** input, output, cache writes and cache reads. Cache reads are usually most of it: the agents re-reading earlier context.
 - **Models:** the models that used the most.
 
-**By job** lists each job of the period, newest first or by most tokens: the prompt, where and when it ran, its models and its tokens. A job is one prompt and the agent's work on it. Claude Code's and Codex's sub-agents count in the job that started them. Click a job for each model's input, output, cache write and cache read, and a link to the prompt in its window. The numbers are counted the same way as the totals, and they match them exactly. Copilot reports tokens per session, not per job, so its rows are whole sessions. Jobs on your servers are read over SSH, at most every 10 minutes while the page is open.
+**Biggest jobs**, on the window's Token Usage page, lists the period's jobs that used the most tokens: the prompt, where and when it ran, and its tokens. Click one for its prompt in its window. A job is one prompt and the agent's work on it. Claude Code's and Codex's sub-agents count in the job that started them. The numbers are counted the same way as the totals, and they match them exactly. Copilot reports tokens per session, not per job, so its rows are whole sessions. Jobs on your servers are read over SSH, at most every 10 minutes while the page is open.
 
 The counts come from the session logs on your Mac:
 

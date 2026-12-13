@@ -103,7 +103,7 @@ final class SessionDetails: ObservableObject {
     @Published private(set) var jumping = false
     /// Why a jump, or a file or branch it was asked for, didn't go.
     @Published var jumpProblem: String?
-    /// A prompt to show open, from Token usage ▸ By job: let go of once shown.
+    /// A prompt to show open, from the biggest jobs on the Token Usage page: let go of once shown.
     @Published var focus: String?
     /// Kept above other windows: those of every app on its desktop (the pin
     /// clicked), on every desktop, or only beside its session's own window.

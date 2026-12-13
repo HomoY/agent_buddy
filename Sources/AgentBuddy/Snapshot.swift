@@ -211,21 +211,6 @@ enum Snapshot {
             write(SessionDetailsView(details: closed).frame(width: 540, height: 420), appearance: light,
                   to: folder.appendingPathComponent("history-closed-light.png"))
         }
-        // Each job's tokens, from the session logs on this Mac.
-        model.jobUsage.refresh(archive: SessionArchive())
-        let read = Date().addingTimeInterval(120)
-        while model.jobUsage.loading, Date() < read {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        }
-        if let light = NSAppearance(named: .aqua) {
-            write(StatisticsPage(period: .week, byJob: true).environmentObject(model).environmentObject(settings).frame(width: 350),
-                  appearance: light, to: folder.appendingPathComponent("stats-jobs-light.png"))
-            // The one using the most models, open.
-            let open = model.jobUsage.jobs(.week, now: Date()).max { $0.usage.count < $1.usage.count }.map { Set([$0.id]) } ?? []
-            write(StatisticsPage(period: .week, byJob: true, openJobs: open).environmentObject(model).environmentObject(settings)
-                    .frame(width: 350),
-                  appearance: light, to: folder.appendingPathComponent("stats-jobs-open-light.png"))
-        }
         // The agent windows kept after the list is cleared.
         var archive = SessionArchive()
         for job in sampleJobs() + historyJobs.map({ job -> JobEvent in
