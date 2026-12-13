@@ -26,7 +26,11 @@ While the window is open, Agent Buddy is in the Dock and in **⌘Tab** like any 
 <img src="backup.png" width="860" alt="Back Up & Migrate">
 
 - **Backup:** what every agent keeps on this Mac, counted: Claude Code's, Codex's and Copilot's chats (with the oldest), their memory and instructions (Claude Code's memory for each project, CLAUDE.md, AGENTS.md, Codex's memories), their settings and customizations (settings, skills, commands, subagents, MCP servers), and Agent Buddy's own settings. Nothing is backed up by itself.
-  - **Back Up Everything…** puts what's ticked into one zip, where you choose. Sign-ins (`.credentials.json`, `auth.json`), keys, caches and logs are never in it. Claude Code deletes chats it hasn't touched for 30 days (its `cleanupPeriodDays`): a backup keeps them.
+  - **What to back up:** **Everything** (each agent's chats, memory and settings, ticked or not), or **Projects and chats**: every project on this Mac with its Claude Code and Codex chats; tick a project for all its chats, or open it and tick some, with Claude Code's memory of each project if you like. Search finds projects and chats by name.
+
+    <img src="backup-chosen.png" width="860" alt="Backing up chosen projects and chats">
+
+  - **Back Up Everything…** (or **Back Up Chosen Chats…**) puts what's ticked into one zip, where you choose. Sign-ins (`.credentials.json`, `auth.json`), keys, caches and logs are never in it. Claude Code deletes chats it hasn't touched for 30 days (its `cleanupPeriodDays`): a backup keeps them.
   - **Migrate from a Backup…** opens one and shows what's in it: tick what to bring in, and whether what's on this Mac is kept (what's missing added) or replaced. On a Mac with another home folder, Claude Code's chats follow it. Agent Buddy's own settings take effect when it opens again (**Relaunch Agent Buddy**).
 
 <img src="settings.png" width="860" alt="Settings">

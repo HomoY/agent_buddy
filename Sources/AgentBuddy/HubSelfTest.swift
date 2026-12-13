@@ -74,6 +74,29 @@ enum HubSelfTest {
                         ProjectsSelfTest.picture(view, size: NSSize(width: 900, height: 1100), to: folder.appendingPathComponent("settings-\(tab.rawValue).png"))
                     }
                 }
+                // Choosing projects and chats to back up.
+                if page == .backup {
+                    backup.projects = projects.model
+                    let shop = projects.model.projects.first { $0.name == "Shop" }
+                    let sessions = projects.model.projects.flatMap(\.sessions)
+                    let sizes = Dictionary(uniqueKeysWithValues: sessions.enumerated().map { ($1.id, Int64(4_000_000 + $0 * 3_100_000)) })
+                    backup.previewChats(sizes, chosen: Set((shop?.sessions.prefix(3) ?? []).map(\.id)), expanded: Set([shop?.id].compactMap { $0 }))
+                    let offered = backup.choosable.first { $0.name == "Shop" }!
+                    check(backup.chosenState(offered) == nil && backup.chosenSessions.count == 2 && backup.chosenFolders.count == 1,
+                          "two of the shop's three chats on this Mac chosen (its Codex chat has no log here): half ticked, two counted")
+                    backup.toggle(offered)
+                    check(backup.chosenState(offered) == true && backup.chosenSessions.count == 3, "its tick takes the rest")
+                    backup.toggle(offered)
+                    check(backup.chosenState(offered) == false && backup.chosenSessions.isEmpty, "and again, none")
+                    backup.previewChats(sizes, chosen: Set((shop?.sessions.prefix(3) ?? []).map(\.id)), expanded: Set([shop?.id].compactMap { $0 }))
+                    check(!backup.choosable.contains { $0.host != nil }, "a server's project isn't offered: its chats aren't on this Mac")
+                    let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { _ in })
+                        .environmentObject(model)
+                        .environmentObject(settings)
+                        .defaultAppStorage(defaults)
+                    ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: 900), to: folder.appendingPathComponent("hub-backup-chosen.png"))
+                    backup.scope = .everything
+                }
                 // Bringing a backup in: what's in it, and how.
                 if page == .backup {
                     backup.migration = BackupModel.Migration(

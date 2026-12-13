@@ -101,3 +101,68 @@ func checkBackup() {
           && manager.fileExists(atPath: fresh.appendingPathComponent(".codex/history.jsonl").path), "only the parts chosen come in")
     check(Backup.manifest(of: scratch.appendingPathComponent("missing.zip")) == nil, "not a backup: nothing read")
 }
+
+/// Backing up chosen chats: only those, each whole (a Claude Code chat with its
+/// sub-agents' logs), Codex's thread names with Codex's, and the memory of the
+/// chosen projects; brought back in as any backup is.
+func checkBackupChosen() {
+    print("Back up chosen chats")
+    let manager = FileManager.default
+    let home = manager.temporaryDirectory.appendingPathComponent("ab-backup-chosen-\(UUID().uuidString.prefix(8))")
+    defer { try? manager.removeItem(at: home) }
+    let roots = Backup.Roots(claude: home.appendingPathComponent(".claude"), claudeJSON: home.appendingPathComponent(".claude.json"),
+                             codex: home.appendingPathComponent(".codex"), copilot: home.appendingPathComponent(".copilot"), home: home)
+    func put(_ path: String, _ text: String = "{}\n") -> String {
+        let url = home.appendingPathComponent(path)
+        try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        return url.path
+    }
+    let shop = home.path + "/shop"
+    let folder = ".claude/projects/" + Projects.claudeName(of: shop)
+    let one = put("\(folder)/one.jsonl")
+    _ = put("\(folder)/one/subagents/agent-a.jsonl")
+    _ = put("\(folder)/one/tool-results/big.txt", "lots")
+    let two = put("\(folder)/two.jsonl")
+    _ = put("\(folder)/memory/MEMORY.md", "- notes\n")
+    let rollout = put(".codex/sessions/2026/12/10/rollout-2026-12-10T08-00-00-th-1.jsonl")
+    _ = put(".codex/sessions/2026/12/11/rollout-2026-12-11T08-00-00-th-2.jsonl")
+    _ = put(".codex/session_index.jsonl", "{\"id\":\"th-1\",\"thread_name\":\"API move\"}\n")
+    func chat(_ agent: Agent, _ id: String, _ path: String, host: String? = nil) -> ProjectSession {
+        ProjectSession(agent: agent, sessionID: id, path: path, host: host, folder: shop, title: id, firstPrompt: nil, lastUsed: Date())
+    }
+    let chosen = [chat(.claude, "one", one), chat(.codex, "th-1", rollout), chat(.claude, "far", "/srv/logs/far.jsonl", host: "gpu-box")]
+    let files = Backup.files(chats: chosen, memoryOf: [shop], roots: roots).map(\.archivePath).sorted()
+    check(files == ["claude/projects/\(Projects.claudeName(of: shop))/memory/MEMORY.md",
+                    "claude/projects/\(Projects.claudeName(of: shop))/one.jsonl",
+                    "claude/projects/\(Projects.claudeName(of: shop))/one/subagents/agent-a.jsonl",
+                    "claude/projects/\(Projects.claudeName(of: shop))/one/tool-results/big.txt",
+                    "codex/session_index.jsonl",
+                    "codex/sessions/2026/12/10/rollout-2026-12-10T08-00-00-th-1.jsonl"],
+          "only the chats chosen, each whole, Codex's names, the project's memory; a server's left out: \(files)")
+    check(!files.contains { $0.hasSuffix("two.jsonl") || $0.contains("th-2") }, "the chats not chosen stay out")
+    let withoutMemory = Backup.files(chats: [chat(.claude, "two", two)], roots: roots).map(\.archivePath)
+    check(withoutMemory == ["claude/projects/\(Projects.claudeName(of: shop))/two.jsonl"], "without its memory, just the chat")
+    let items = Backup.items(of: Backup.files(chats: chosen, memoryOf: [shop], roots: roots))
+    check(items.map(\.id) == ["claude.memory", "claude.chats", "codex.chats"] || Set(items.map(\.id)) == ["claude.memory", "claude.chats", "codex.chats"],
+          "counted as parts: \(items.map(\.id))")
+    check(items.first { $0.id == "claude.chats" }?.files == 1 && items.first { $0.id == "codex.chats" }?.files == 1
+          && items.first { $0.id == "claude.memory" }?.files == 1, "one chat each, the memory's one file")
+
+    // Written and brought back elsewhere, as any backup.
+    let zip = home.appendingPathComponent("Chosen.zip")
+    let list = Backup.files(chats: chosen, memoryOf: [shop], roots: roots)
+    let other = home.appendingPathComponent("other-home")
+    let otherRoots = Backup.Roots(claude: other.appendingPathComponent(".claude"), claudeJSON: other.appendingPathComponent(".claude.json"),
+                                  codex: other.appendingPathComponent(".codex"), copilot: other.appendingPathComponent(".copilot"), home: other)
+    do {
+        try Backup.write(list, extra: [], manifest: BackupManifest(made: Date(), app: "test", home: home.path, items: Backup.items(of: list)), to: zip)
+        let restored = try Backup.restore(zip, items: Set(Backup.items(of: list).map(\.id)), replace: false, roots: otherRoots)
+        let moved = other.appendingPathComponent(".claude/projects/\(Projects.claudeName(of: other.path + "/shop"))/one/subagents/agent-a.jsonl")
+        check(restored.added == list.count && manager.fileExists(atPath: moved.path)
+              && manager.fileExists(atPath: other.appendingPathComponent(".codex/session_index.jsonl").path),
+              "brought back in on another home: the chosen chats, whole, where their agents look")
+    } catch {
+        check(false, "the chosen chats' backup is written and comes back: \(error)")
+    }
+}

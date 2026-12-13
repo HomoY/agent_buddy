@@ -494,6 +494,19 @@ final class Tour: NSObject, NSApplicationDelegate {
             let name = page == .newSession ? "new-session" : page.rawValue
             ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: page == .tokens ? 1180 : 760), to: folder.appendingPathComponent("\(name).png"))
         }
+        // Backing up chosen projects and chats: two of the shop's chats ticked.
+        state.page = .backup
+        backup.projects = projects.model
+        let sessions = projects.model.projects.flatMap(\.sessions)
+        let sizes = Dictionary(uniqueKeysWithValues: sessions.enumerated().map { ($1.id, Int64(4_000_000 + $0 * 3_100_000)) })
+        if let shop = backup.choosable.first(where: { $0.name == "Shop" }) {
+            backup.previewChats(sizes, chosen: Set(shop.sessions.prefix(2).map(\.id)), expanded: [shop.id])
+            let view = HubView(state: state, newSessions: newSessions, projects: projects, backup: backup, read: { _ in })
+                .environmentObject(model)
+                .environmentObject(settings)
+                .defaultAppStorage(defaults)
+            ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: 820), to: folder.appendingPathComponent("backup-chosen.png"))
+        }
     }
 
     /// The Projects window, from the samples its self-test uses (in a scratch

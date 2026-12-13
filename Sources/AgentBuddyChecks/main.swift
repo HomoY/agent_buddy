@@ -1514,6 +1514,7 @@ if arguments.first == "--stats" {
     checkUpdates()
     checkProjects()
     checkBackup()
+    checkBackupChosen()
     checkRoundTrip()
     checkMissedJobs()
     checkArchive()

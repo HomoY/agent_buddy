@@ -418,3 +418,85 @@ public enum Backup {
         return nil
     }
 }
+
+// MARK: - Chosen chats
+
+extension Backup {
+    /// The files of chosen chats: a Claude Code chat's log and its folder (its
+    /// sub-agents' logs, large tool results), a Codex chat's log and its thread
+    /// names; and Claude Code's memory of each folder in `memoryOf`. Chats on
+    /// servers aren't on this Mac: left out.
+    public static func files(chats: [ProjectSession], memoryOf folders: [String] = [], roots: Roots = .standard()) -> [File] {
+        let manager = FileManager.default
+        var found: [File] = []
+        func add(_ url: URL, owner: String, root: URL) {
+            guard !isSecret(url.lastPathComponent), let relative = relative(url.path, under: root) else { return }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+            guard values?.isRegularFile == true else { return }
+            found.append(File(archivePath: owner + "/" + relative, url: url, bytes: Int64(values?.fileSize ?? 0),
+                              modified: values?.contentModificationDate))
+        }
+        func addFolder(_ folder: URL, owner: String, root: URL) {
+            guard let walker = manager.enumerator(atPath: folder.path) else { return }
+            for case let inside as String in walker {
+                add(folder.appendingPathComponent(inside), owner: owner, root: root)
+            }
+        }
+        let local = chats.filter { $0.host == nil && $0.path != nil }
+        for chat in local {
+            let log = URL(fileURLWithPath: chat.path ?? "")
+            switch chat.agent {
+            case .claude:
+                add(log, owner: "claude", root: roots.claude)
+                addFolder(log.deletingPathExtension(), owner: "claude", root: roots.claude)
+            case .codex:
+                add(log, owner: "codex", root: roots.codex)
+            default:
+                continue
+            }
+        }
+        if local.contains(where: { $0.agent == .codex }) {
+            add(roots.codex.appendingPathComponent("session_index.jsonl"), owner: "codex", root: roots.codex)
+        }
+        for folder in Set(folders) {
+            // Claude Code's folder for the project: where its chats are, else as it names it.
+            let projectFolder = local.first { $0.folder == folder && $0.agent == .claude }?.path
+                .map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+                ?? roots.claude.appendingPathComponent("projects").appendingPathComponent(Projects.claudeName(of: folder))
+            addFolder(projectFolder.appendingPathComponent("memory"), owner: "claude", root: roots.claude)
+        }
+        var seen = Set<String>()
+        return found.filter { seen.insert($0.archivePath).inserted }
+    }
+
+    /// Files as a backup's parts: each agent's chats and memory, counted.
+    public static func items(of files: [File]) -> [BackupItem] {
+        var grouped: [String: [File]] = [:]
+        var order: [String] = []
+        for file in files {
+            let parts = file.archivePath.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let kind = kind(of: parts[1], owner: parts[0]) else { continue }
+            let id = parts[0] + "." + kind.rawValue
+            if grouped[id] == nil {
+                order.append(id)
+            }
+            grouped[id, default: []].append(file)
+        }
+        return order.compactMap { id -> BackupItem? in
+            guard let list = grouped[id], let dot = id.firstIndex(of: "."), let kind = BackupKind(rawValue: String(id[id.index(after: dot)...])) else { return nil }
+            let owner = String(id[..<dot])
+            let dates = list.compactMap(\.modified)
+            return BackupItem(owner: owner, kind: kind, files: chats(in: list, owner: owner, kind: kind),
+                              bytes: list.reduce(0) { $0 + $1.bytes }, oldest: dates.min(), newest: dates.max())
+        }
+    }
+
+    /// A path inside `root`, relative to it, however the root is named (/var or /private/var).
+    static func relative(_ path: String, under root: URL) -> String? {
+        let bases = [root.path, root.resolvingSymlinksInPath().path, "/private" + root.path]
+        for base in bases where path.hasPrefix(base + "/") {
+            return String(path.dropFirst(base.count + 1))
+        }
+        return nil
+    }
+}

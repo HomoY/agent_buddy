@@ -35,6 +35,21 @@ final class BackupModel: ObservableObject {
     /// How long Claude Code keeps a chat it hasn't touched (its cleanupPeriodDays).
     @Published private(set) var claudeKeepsDays = 30
 
+    /// Everything, or chosen projects and chats.
+    enum Scope: Hashable { case everything, chosen }
+    @Published var scope: Scope = .everything
+    /// The chats chosen (their windows' keys), and whether each chosen project's memory goes too.
+    @Published var chosenChats: Set<String> = []
+    @Published var withMemory = true
+    @Published var expanded: Set<String> = []
+    @Published var chatQuery = ""
+    /// Each chat's size, as measured.
+    @Published private(set) var chatBytes: [String: Int64] = [:]
+    /// The projects and their chats, as the Projects page reads them; and how they're read again.
+    weak var projects: ProjectsModel?
+    var refreshProjects: () -> Void = {}
+    private var measuring = false
+
     private var unticked: Set<String> = []
     nonisolated static let agentBuddyID = "agentbuddy.settings"
     nonisolated static let settingsPath = "agent-buddy/settings.plist"
@@ -78,22 +93,110 @@ final class BackupModel: ObservableObject {
         items.filter { chosen.contains($0.id) }.reduce(0) { $0 + $1.bytes }
     }
 
+    // MARK: Chosen projects and chats
+
+    /// The projects on this Mac with chats to back up, as searched; each with only those chats.
+    var choosable: [Project] {
+        let words = chatQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        return (projects?.projects ?? []).compactMap { project -> Project? in
+            guard project.host == nil else { return nil }
+            var project = project
+            project.sessions = project.sessions.filter(Self.backsUp)
+            guard !project.sessions.isEmpty else { return nil }
+            if !words.isEmpty, ![project.name, project.folder].contains(where: { $0.lowercased().contains(words) }) {
+                project.sessions = project.sessions.filter { $0.name.lowercased().contains(words) }
+                guard !project.sessions.isEmpty else { return nil }
+            }
+            return project
+        }
+    }
+
+    /// Every chat chosen, from every project (searched or not).
+    var chosenSessions: [ProjectSession] {
+        (projects?.projects ?? []).flatMap(\.sessions).filter { chosenChats.contains($0.id) && Self.backsUp($0) }
+    }
+
+    /// A chat that can be backed up from here: Claude Code's or Codex's, its log on this Mac.
+    nonisolated static func backsUp(_ chat: ProjectSession) -> Bool {
+        chat.host == nil && chat.path != nil && (chat.agent == .claude || chat.agent == .codex)
+    }
+
+    /// The projects with a chat chosen: their memory goes too, if wanted.
+    var chosenFolders: [String] {
+        Array(Set(chosenSessions.map(\.folder))).sorted()
+    }
+
+    var chosenChatBytes: Int64 {
+        chosenSessions.reduce(0) { $0 + (chatBytes[$1.id] ?? 0) }
+    }
+
+    /// All of a project's chats chosen, some, or none.
+    func chosenState(_ project: Project) -> Bool? {
+        let picked = project.sessions.filter { chosenChats.contains($0.id) }.count
+        return picked == 0 ? false : picked == project.sessions.count ? true : nil
+    }
+
+    /// Ticks a whole project, or unticks it if it was all ticked.
+    func toggle(_ project: Project) {
+        let ids = Set(project.sessions.map(\.id))
+        if chosenState(project) == true {
+            chosenChats.subtract(ids)
+        } else {
+            chosenChats.formUnion(ids)
+        }
+    }
+
+    func toggle(_ chat: ProjectSession) {
+        if chosenChats.contains(chat.id) {
+            chosenChats.remove(chat.id)
+        } else {
+            chosenChats.insert(chat.id)
+        }
+    }
+
+    /// Reads the projects again, and measures each chat (in the background, once).
+    func readChats() {
+        refreshProjects()
+        guard !measuring else { return }
+        let sessions = (projects?.projects ?? []).flatMap(\.sessions).filter { $0.host == nil && $0.path != nil && chatBytes[$0.id] == nil }
+        guard !sessions.isEmpty else { return }
+        measuring = true
+        Task.detached(priority: .utility) { [weak self] in
+            var sizes: [String: Int64] = [:]
+            for session in sessions {
+                sizes[session.id] = Backup.files(chats: [session]).reduce(0) { $0 + $1.bytes }
+            }
+            await self?.measured(sizes)
+        }
+    }
+
+    private func measured(_ sizes: [String: Int64]) {
+        chatBytes.merge(sizes) { _, new in new }
+        measuring = false
+    }
+
     // MARK: Backing up
 
-    /// Asks where, then writes the parts chosen into one zip there.
+    /// Asks where, then writes the parts chosen (or the chats chosen) into one zip there.
     func backUp(in window: NSWindow?) {
         let panel = NSSavePanel()
-        panel.title = "Back Up Everything"
+        panel.title = scope == .everything ? "Back Up Everything" : "Back Up Chosen Chats"
         panel.prompt = "Back Up"
         panel.message = "One file with your agents' chats, memory and settings. Sign-ins and keys aren't in it."
         panel.allowedContentTypes = [.zip]
         panel.canCreateDirectories = true
         let day = DateFormatter()
         day.dateFormat = "yyyy-MM-dd"
-        panel.nameFieldStringValue = "Agent Buddy Backup \(day.string(from: Date())).zip"
+        let folders = chosenFolders
+        let what = scope == .everything ? "" : folders.count == 1 ? " \(URL(fileURLWithPath: folders[0]).lastPathComponent)" : " \(folders.count) projects"
+        panel.nameFieldStringValue = "Agent Buddy Backup\(what) \(day.string(from: Date())).zip"
         let save: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.write(to: url)
+            guard response == .OK, let url = panel.url, let self else { return }
+            if self.scope == .everything {
+                self.write(to: url)
+            } else {
+                self.writeChosen(to: url)
+            }
         }
         if let window {
             panel.beginSheetModal(for: window, completionHandler: save)
@@ -117,6 +220,32 @@ final class BackupModel: ObservableObject {
                 }
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
                 await self?.finish(.done("Backed up \(files.count.formatted()) files into \(url.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)))", url))
+            } catch {
+                await self?.finish(.failed("The backup wasn't written: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    /// The chats chosen, whole, and their projects' memory if wanted.
+    private func writeChosen(to url: URL) {
+        let chats = chosenSessions
+        let folders = withMemory ? chosenFolders : []
+        let projectCount = chosenFolders.count
+        state = .working("Gathering the chats chosen\u{2026}", 0)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let files = Backup.files(chats: chats, memoryOf: folders)
+            let manifest = BackupManifest(made: Date(), app: await "Agent Buddy \(Updater.shared.current)", home: Environment.home.path,
+                                          items: Backup.items(of: files))
+            do {
+                try Backup.write(files, extra: [], manifest: manifest, to: url) { [weak self] done, total in
+                    Task { @MainActor in
+                        self?.state = .working("Backing up\u{2026} \(done.formatted()) of \(total.formatted()) files", total > 0 ? Double(done) / Double(total) : 0)
+                    }
+                }
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
+                let chatWords = chats.count == 1 ? "1 chat" : "\(chats.count.formatted()) chats"
+                let projectWords = projectCount == 1 ? "1 project" : "\(projectCount) projects"
+                await self?.finish(.done("Backed up \(chatWords) from \(projectWords) into \(url.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)))", url))
             } catch {
                 await self?.finish(.failed("The backup wasn't written: \(error.localizedDescription)"))
             }
@@ -231,6 +360,14 @@ final class BackupModel: ObservableObject {
         return settings["cleanupPeriodDays"].int ?? 30
     }
 
+    /// For pictures: chats' sizes, those chosen and the projects open.
+    func previewChats(_ sizes: [String: Int64], chosen: Set<String>, expanded: Set<String>) {
+        chatBytes = sizes
+        chosenChats = chosen
+        self.expanded = expanded
+        scope = .chosen
+    }
+
     /// For pictures: these counts, nothing read.
     func preview(_ items: [BackupItem], state: State = .idle) {
         self.items = items
@@ -272,20 +409,18 @@ struct BackupPage: View {
                 VStack(alignment: .leading, spacing: 18) {
                     actions
                     status
-                    Text("On this Mac")
-                        .uiFont(14.5, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .padding(.top, 6)
-                    ForEach(Self.owners, id: \.id) { owner in
-                        let parts = model.items.filter { $0.owner == owner.id }
-                        if !parts.isEmpty {
-                            ownerCard(owner.id, owner.name, folder: owner.folder, parts: parts)
-                        }
+                    HStack(spacing: 12) {
+                        Text("What to back up")
+                            .uiFont(14.5, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                        PillPicker(choices: [(BackupModel.Scope.everything, "Everything"), (.chosen, "Projects and chats")], selection: $model.scope)
+                        Spacer()
                     }
-                    if model.items.isEmpty && !model.scanning {
-                        Text("Nothing found: no agent has kept anything on this Mac yet.")
-                            .uiFont(12.5)
-                            .foregroundStyle(Theme.text3)
+                    .padding(.top, 6)
+                    if model.scope == .everything {
+                        everything
+                    } else {
+                        ChosenChats(model: model, projects: model.projects ?? ProjectsModel(cache: nil), now: app.now)
                     }
                 }
                 .frame(maxWidth: 760, alignment: .leading)
@@ -302,13 +437,37 @@ struct BackupPage: View {
 
     // MARK: Parts
 
+    /// Every agent's parts, each ticked or not.
+    @ViewBuilder
+    private var everything: some View {
+        ForEach(Self.owners, id: \.id) { owner in
+            let parts = model.items.filter { $0.owner == owner.id }
+            if !parts.isEmpty {
+                ownerCard(owner.id, owner.name, folder: owner.folder, parts: parts)
+            }
+        }
+        if model.items.isEmpty && !model.scanning {
+            Text("Nothing found: no agent has kept anything on this Mac yet.")
+                .uiFont(12.5)
+                .foregroundStyle(Theme.text3)
+        }
+    }
+
     private var actions: some View {
         HStack(alignment: .top, spacing: 14) {
-            actionCard(symbol: "externaldrive.badge.plus", title: "Back Up Everything",
-                       detail: "\(ByteCountFormatter.string(fromByteCount: model.chosenBytes, countStyle: .file)) of chats, memory and settings, ticked below, into one zip you choose where to keep. Sign-ins and keys stay out.") {
-                Button("Back Up Everything\u{2026}") { model.backUp(in: NSApp.keyWindow) }
-                    .buttonStyle(PrimaryButton())
-                    .disabled(model.busy || model.chosen.isEmpty)
+            if model.scope == .everything {
+                actionCard(symbol: "externaldrive.badge.plus", title: "Back Up Everything",
+                           detail: "\(ByteCountFormatter.string(fromByteCount: model.chosenBytes, countStyle: .file)) of chats, memory and settings, ticked below, into one zip you choose where to keep. Sign-ins and keys stay out.") {
+                    Button("Back Up Everything\u{2026}") { model.backUp(in: NSApp.keyWindow) }
+                        .buttonStyle(PrimaryButton())
+                        .disabled(model.busy || model.chosen.isEmpty)
+                }
+            } else {
+                actionCard(symbol: "externaldrive.badge.plus", title: "Back Up Chosen Chats", detail: chosenWords) {
+                    Button("Back Up Chosen Chats\u{2026}") { model.backUp(in: NSApp.keyWindow) }
+                        .buttonStyle(PrimaryButton())
+                        .disabled(model.busy || model.chosenChats.isEmpty)
+                }
             }
             actionCard(symbol: "arrow.down.doc", title: "Migrate",
                        detail: "Bring a backup in: on a new Mac, or this one after a fresh start. You choose what, and whether what's here is kept or replaced.") {
@@ -317,6 +476,16 @@ struct BackupPage: View {
                     .disabled(model.busy)
             }
         }
+    }
+
+    /// "12 chats from 3 projects · 240 MB, with Claude Code's memory of them".
+    private var chosenWords: String {
+        let chats = model.chosenSessions.count
+        guard chats > 0 else { return "Tick projects, or chats in them, below: they go into one zip you choose where to keep." }
+        let projects = model.chosenFolders.count
+        let size = ByteCountFormatter.string(fromByteCount: model.chosenChatBytes, countStyle: .file)
+        return "\(chats == 1 ? "1 chat" : "\(chats) chats") from \(projects == 1 ? "1 project" : "\(projects) projects") \u{00B7} \(size)"
+            + (model.withMemory ? ", with Claude Code's memory of \(projects == 1 ? "it" : "them")." : ".")
     }
 
     private func actionCard<Action: View>(symbol: String, title: String, detail: String, @ViewBuilder action: () -> Action) -> some View {
@@ -557,5 +726,135 @@ struct MigrateSheet: View {
         case "copilot": return "Copilot"
         default: return "Agent Buddy"
         }
+    }
+}
+
+/// Projects and their chats on this Mac, each ticked or not: a project's tick
+/// ticks all its chats; open one to tick some of them.
+struct ChosenChats: View {
+    @ObservedObject var model: BackupModel
+    @ObservedObject var projects: ProjectsModel
+    let now: Date
+
+    var body: some View {
+        let list = model.choosable
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                SearchPill(text: $model.chatQuery, prompt: "Search projects and chats")
+                    .frame(maxWidth: 300)
+                Spacer()
+                Toggle("With Claude Code's memory of each project", isOn: $model.withMemory)
+                    .toggleStyle(.checkbox)
+                    .uiFont(12)
+                    .help("Its memory folder for the project: what it's learned there")
+            }
+            if list.isEmpty {
+                Text(projects.reading ? "Reading your chats\u{2026}"
+                     : model.chatQuery.isEmpty ? "No chats on this Mac yet." : "Nothing matches \u{201C}\(model.chatQuery)\u{201D}.")
+                    .uiFont(12.5)
+                    .foregroundStyle(Theme.text3)
+                    .padding(.vertical, 8)
+            }
+            ForEach(list) { project in
+                projectCard(project)
+            }
+            Text("Claude Code's and Codex's chats on this Mac. Chats on your servers stay there: back them up on the server.")
+                .uiFont(11.5)
+                .foregroundStyle(Theme.text3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func projectCard(_ project: Project) -> some View {
+        let open = model.expanded.contains(project.id) || !model.chatQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        let bytes = project.sessions.reduce(Int64(0)) { $0 + (model.chatBytes[$1.id] ?? 0) }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Tick(state: model.chosenState(project)) { model.toggle(project) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(project.name)
+                        .uiFont(13.5, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(ProjectsView.shortened(project.folder))
+                        .uiFont(11, design: .monospaced)
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Text("\(project.sessions.count == 1 ? "1 chat" : "\(project.sessions.count) chats")\(bytes > 0 ? " \u{00B7} " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : "")")
+                    .uiFont(11.5, digits: true)
+                    .foregroundStyle(Theme.text3)
+                Image(systemName: open ? "chevron.up" : "chevron.down")
+                    .uiFont(10, weight: .semibold)
+                    .foregroundStyle(Theme.text3)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if model.expanded.contains(project.id) {
+                            model.expanded.remove(project.id)
+                        } else {
+                            model.expanded.insert(project.id)
+                        }
+                    }
+                    .help(open ? "Hide its chats" : "Its chats, to tick some")
+            }
+            .padding(.vertical, 10)
+            if open {
+                VStack(spacing: 0) {
+                    ForEach(project.sessions) { chat in
+                        Divider()
+                        chatRow(chat)
+                    }
+                }
+                .padding(.leading, 30)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .card(radius: 14)
+    }
+
+    private func chatRow(_ chat: ProjectSession) -> some View {
+        HStack(spacing: 10) {
+            Tick(state: model.chosenChats.contains(chat.id)) { model.toggle(chat) }
+            AgentMark(agent: chat.agent, size: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chat.name)
+                    .uiFont(12.5)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text(Format.ago(chat.lastUsed, now: now))
+                    .uiFont(10.5, digits: true)
+                    .foregroundStyle(Theme.text3)
+            }
+            Spacer(minLength: 8)
+            if let bytes = model.chatBytes[chat.id] {
+                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                    .uiFont(11.5, digits: true)
+                    .foregroundStyle(Theme.text3)
+            }
+        }
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+        .onTapGesture { model.toggle(chat) }
+    }
+}
+
+/// A tick box that can be half ticked (some of a project's chats): nil.
+struct Tick: View {
+    let state: Bool?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: state == true ? "checkmark.square.fill" : state == nil ? "minus.square.fill" : "square")
+                .uiFont(15)
+                .foregroundStyle(state == false ? Theme.text3 : Theme.accent)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

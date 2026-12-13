@@ -72,6 +72,9 @@ final class HubController {
         self.newSessions = newSessions
         self.projects = projects
         projects.window = { [weak self] in self?.window }
+        // Backup chooses chats by project, as the Projects page lists them.
+        backup.projects = projects.model
+        backup.refreshProjects = { [weak projects] in projects?.refresh() }
     }
 
     var isShown: Bool { window?.isVisible ?? false }
@@ -139,6 +142,7 @@ final class HubController {
             model.jobUsage.refresh(archive: model.archive)
         case .backup:
             backup.scan()
+            backup.readChats()
         case .windows, .settings:
             break
         }
