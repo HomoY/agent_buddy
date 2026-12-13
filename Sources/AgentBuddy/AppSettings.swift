@@ -144,8 +144,8 @@ final class AppSettings: ObservableObject {
 
     /// Agent windows show what you select in Zed or another app, and send it with your prompt.
     @Published var selectionContext: Bool { didSet { defaults.set(selectionContext, forKey: "selection.context") } }
-    /// …and may switch VS Code (and its kin) into screen reader mode, the only way it tells.
-    @Published var selectionEditors: Bool { didSet { defaults.set(selectionEditors, forKey: "selection.editors") } }
+    /// …and VS Code's (and its kin's), through Agent Buddy's extension there.
+    @Published var selectionExtension: Bool { didSet { defaults.set(selectionExtension, forKey: "selection.vscodeExtension") } }
     /// Agent windows connect to their session as they open (as Move here does), and stay connected.
     @Published var connectOnOpen: Bool { didSet { defaults.set(connectOnOpen, forKey: "keep.onOpen") } }
 
@@ -160,7 +160,7 @@ final class AppSettings: ObservableObject {
             "notify.sessionReset": true, "notify.limits": true, "notify.summaries": true, "notify.sound": true,
             "awake.enabled": false,
             "codex.resets": true, "notify.codexResets": false,
-            "selection.context": true, "selection.editors": false,
+            "selection.context": true, "selection.vscodeExtension": true,
             "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, "display.cartoons": false, FrostedGlass.key: true,
         ])
         refreshMinutes = max(1, defaults.integer(forKey: "refreshMinutes"))
@@ -184,7 +184,7 @@ final class AppSettings: ObservableObject {
         codexResets = defaults.bool(forKey: "track.codex")
         notifyCodexResets = defaults.bool(forKey: "notify.codexResets")
         selectionContext = defaults.bool(forKey: "selection.context")
-        selectionEditors = defaults.bool(forKey: "selection.editors")
+        selectionExtension = defaults.bool(forKey: "selection.vscodeExtension")
         connectOnOpen = defaults.bool(forKey: "keep.onOpen")
         appearance = AppearanceMode(rawValue: defaults.string(forKey: "display.appearance") ?? "") ?? .system
         floatingOpacity = min(1, max(0.4, defaults.double(forKey: "display.floatingOpacity")))

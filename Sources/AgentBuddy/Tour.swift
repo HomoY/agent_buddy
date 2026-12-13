@@ -385,19 +385,19 @@ final class Tour: NSObject, NSApplicationDelegate {
         }
         access = (true, "VS Code")
         if let shot = await windowShot(window, mark: ["Install Agent Buddy's extension"], title: "VS Code",
-                                       detail: "VS Code keeps what's selected to itself: the link installs Agent Buddy's small extension, which tells it (no sounds), or lets Agent Buddy use VS Code's screen reader mode.") {
-            shots.append(shot)
-        }
-        if var shot = await alertShot(title: "Or its screen reader mode: Agent Buddy asks first", detail: "Switch On, and close VS Code's one question about a screen reader (No stops it sharing). It goes back off when the last agent window closes.") {
-            shot.over = true
+                                       detail: "VS Code keeps what's selected to itself: the link installs Agent Buddy's small extension, which tells it (no Accessibility, no screen reader mode, no sounds).") {
             shots.append(shot)
         }
         access = (true, nil)
-        VSCodeExtensionRow.preview = Self.sampleEditors
+        VSCodeExtensionToggle.preview = Self.sampleEditors
         if var shot = await shot(SettingsPage(tab: .general, suggestedServers: [], done: {}).frame(width: 350),
-                                 mark: ["Agent windows show what I select elsewhere", "Install Extension for Cursor"],
+                                 mark: ["Agent windows show what I select elsewhere", "VS Code extension support"],
                                  title: "Settings › General › Selections",
-                                 detail: "Turn selections on or off; install Agent Buddy's extension in VS Code and its kin, or use VS Code's screen reader mode instead.") {
+                                 detail: "Turn selections on or off, and VS Code's, through Agent Buddy's extension; Install puts it in an editor that hasn't it.") {
+            shot.over = true
+            shots.append(shot)
+        }
+        if var shot = await alertShot(title: "Tick VS Code extension support: Agent Buddy offers to install it", detail: "Install puts it in each editor on this Mac that hasn't it, with the editor's own command-line tool.") {
             shot.over = true
             shots.append(shot)
         }
@@ -561,7 +561,7 @@ final class Tour: NSObject, NSApplicationDelegate {
     ]
 
     private func settingsTour() async {
-        VSCodeExtensionRow.preview = Self.sampleEditors
+        VSCodeExtensionToggle.preview = Self.sampleEditors
         let servers = ["gpu-box", "build-server", "dev.example.org"]
         func page(_ tab: SettingsTab) -> some View {
             SettingsPage(tab: tab, suggestedServers: servers, done: {}).frame(width: 350)
@@ -799,22 +799,14 @@ final class Tour: NSObject, NSApplicationDelegate {
         return shot
     }
 
-    /// The question Agent Buddy asks before switching VS Code's screen reader mode on.
+    /// The reminder to install the extension, when VS Code extension support is ticked.
     private func alertShot(title: String, detail: String) async -> Shot? {
         let alert = NSAlert()
-        alert.messageText = "Read what you select in VS Code?"
-        alert.informativeText = """
-            VS Code tells other apps what you select only in its screen reader mode. Agent Buddy can switch that on \
-            while an agent window is open, the way a screen reader does, and back off after.
-
-            Meanwhile VS Code shows \u{201C}Screen Reader Optimized\u{201D} in its status bar and may play accessibility \
-            sounds (turn them down with the setting accessibility.signalOptions.volume). It also asks once whether \
-            you use a screen reader: close that notice, as No stops it sharing.
-
-            You can turn this off in Agent Buddy's settings.
-            """
-        alert.addButton(withTitle: "Switch On")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = "Install Agent Buddy's extension in Cursor?"
+        alert.informativeText = "Cursor keeps what you select to itself: other apps can't see it. "
+            + "Agent Buddy's small extension for it shares it. " + VSCodeExtensionToggle.does
+        alert.addButton(withTitle: "Install")
+        alert.addButton(withTitle: "Not Now")
         alert.icon = NSImage(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Support/AppIcon.icns"))
         alert.window.appearance = NSAppearance(named: .aqua)

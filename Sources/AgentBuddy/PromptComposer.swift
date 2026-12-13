@@ -269,22 +269,14 @@ struct PromptComposer: View {
     /// What it takes to see what you select in other apps: shown whatever the session's doing.
     @ViewBuilder
     private var selectionLinks: some View {
-        if selections.isEnabled, selections.trusted, selections.selection == nil, let editor = selections.closedEditor {
+        if selections.isEnabled, selections.selection == nil, let editor = selections.closedEditor {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(editor) keeps what you select to itself.")
-                HStack(spacing: 4) {
-                    Button("Install Agent Buddy's extension") {
-                        selections.installExtension(editor)
-                    }
-                    .buttonStyle(.link)
-                    .help("A small extension of Agent Buddy's own: it tells Agent Buddy what you select, with no screen reader mode or sounds")
-                    Text("or")
-                    Button("use its screen reader mode\u{2026}") {
-                        selections.offerEditors(editor)
-                    }
-                    .buttonStyle(.link)
-                    .help("Agent Buddy asks first, and switches it off again when you close the agent windows.")
+                Button("Install Agent Buddy's extension for \(editor)") {
+                    selections.installExtension(editor)
                 }
+                .buttonStyle(.link)
+                .help(VSCodeExtensionToggle.why)
             }
             .uiFont(10.5)
             .foregroundStyle(.secondary)

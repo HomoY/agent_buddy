@@ -60,46 +60,68 @@ enum VSCodeExtension {
     }
 }
 
-/// Settings › General › Selections: the extension, in each editor on this Mac.
-struct VSCodeExtensionRow: View {
+/// Settings › General › Selections: one tick box for VS Code's selections, through
+/// Agent Buddy's extension; ticked while it's missing, it offers to install it.
+struct VSCodeExtensionToggle: View {
+    @ObservedObject var settings: AppSettings
     /// For the tour's pictures: these editors, nothing looked at.
     static var preview: [VSCodeExtension.Editor]?
     @State private var editors: [VSCodeExtension.Editor] = Self.preview ?? []
-    @State private var installing: String?
+    @State private var installing = false
     @State private var problem: String?
 
-    /// Why VS Code needs it, shown when pointed at.
-    static let why = "VS Code (and Cursor, Windsurf, VSCodium) keeps what you select to itself: other apps can't see it, unless its screen reader mode is on. "
-        + "This small extension of Agent Buddy's tells Agent Buddy, on this Mac, what you select there (in a window on a server too), "
+    /// What the extension does, for the reminder and when pointed at.
+    static let does = "It tells Agent Buddy, on this Mac, what you select there (in a window on a server too), "
         + "only while an agent window is open, so it shows by the message box and goes with your next prompt. "
         + "No Accessibility, no screen reader mode, no sounds; nothing leaves the Mac."
+    /// Why VS Code needs it, shown when pointed at.
+    static let why = "VS Code (and Cursor, Windsurf, VSCodium) keeps what you select to itself: other apps can't see it. "
+        + "Agent Buddy's small extension for it shares it. " + does
+
+    private var missing: [VSCodeExtension.Editor] { editors.filter { !$0.installed } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if editors.isEmpty {
-                Text("VS Code isn't on this Mac")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(editors) { editor in
-                if editor.installed {
-                    Label("Extension installed for \(editor.name)", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                } else {
-                    Button(installing == editor.id ? "Installing\u{2026}" : "Install Extension for \(editor.name)") {
-                        install(editor)
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle("VS Code extension support", isOn: Binding(
+                get: { settings.selectionExtension },
+                set: { on in
+                    settings.selectionExtension = on
+                    SelectionWatcher.shared.extensionChanged()
+                    if on {
+                        remind()
                     }
-                    .disabled(installing != nil)
+                }))
+            if settings.selectionExtension {
+                if installing {
+                    Text("Installing\u{2026}")
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 20)
+                } else if !missing.isEmpty {
+                    HStack(spacing: 4) {
+                        Text("Not installed in \(Self.names(missing)) yet.")
+                            .foregroundStyle(.secondary)
+                        Button("Install") { install() }
+                            .buttonStyle(.link)
+                    }
+                    .padding(.leading, 20)
+                }
+                if let problem {
+                    Text(problem)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 20)
                 }
             }
-            if let problem {
-                Text(problem)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-        .uiFont(11.5)
         .help(Self.why)
         .onAppear(perform: look)
+    }
+
+    /// "VS Code", "VS Code and Cursor", "VS Code, Cursor and Windsurf".
+    static func names(_ editors: [VSCodeExtension.Editor]) -> String {
+        let names = editors.map(\.name)
+        guard names.count > 1 else { return names.first ?? "VS Code" }
+        return names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
     private func look() {
@@ -110,15 +132,39 @@ struct VSCodeExtensionRow: View {
         }
     }
 
-    private func install(_ editor: VSCodeExtension.Editor) {
-        installing = editor.id
-        problem = nil
+    /// Just ticked: if an editor on this Mac hasn't the extension, offer to install it.
+    private func remind() {
+        guard Self.preview == nil else { return }
         Task.detached(priority: .userInitiated) {
-            let failed = VSCodeExtension.install(in: editor)
             let found = VSCodeExtension.editors()
             await MainActor.run {
-                installing = nil
-                problem = failed
+                editors = found
+                let missing = found.filter { !$0.installed }
+                guard !missing.isEmpty, settings.selectionExtension else { return }
+                let alert = NSAlert()
+                alert.messageText = "Install Agent Buddy's extension in \(Self.names(missing))?"
+                alert.informativeText = "\(Self.names(missing)) keeps what you select to itself: other apps can't see it. "
+                    + "Agent Buddy's small extension for it shares it. " + Self.does
+                alert.addButton(withTitle: "Install")
+                alert.addButton(withTitle: "Not Now")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    install()
+                }
+            }
+        }
+    }
+
+    private func install() {
+        let missing = missing
+        guard !missing.isEmpty, !installing else { return }
+        installing = true
+        problem = nil
+        Task.detached(priority: .userInitiated) {
+            let failed = missing.compactMap { VSCodeExtension.install(in: $0) }
+            let found = VSCodeExtension.editors()
+            await MainActor.run {
+                installing = false
+                problem = failed.isEmpty ? nil : failed.joined(separator: " ")
                 editors = found
             }
         }

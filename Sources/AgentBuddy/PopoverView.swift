@@ -984,14 +984,9 @@ struct SettingsPage: View {
         group("Selections") {
             Toggle("Agent windows show what I select elsewhere", isOn: $settings.selectionContext)
                 .help("While an agent window is open, text you select elsewhere shows by its message box and goes with your next prompt. Zed's needs no permission; other apps' need Accessibility.")
-            if settings.selectionContext {
-                VSCodeExtensionRow()
-                    .padding(.leading, 18)
-            }
-            Toggle("\u{2026}or use VS Code's screen reader mode", isOn: $settings.selectionEditors)
+            VSCodeExtensionToggle(settings: settings)
                 .disabled(!settings.selectionContext)
                 .padding(.leading, 18)
-                .help("VS Code (and Cursor, Windsurf, VSCodium) tells other apps what you select only in its screen reader mode. While an agent window is open, Agent Buddy switches it on as a screen reader would; VS Code then shows \u{201C}Screen Reader Optimized\u{201D} and may play accessibility sounds.")
             if settings.selectionContext {
                 accessibility
                     .padding(.leading, 18)

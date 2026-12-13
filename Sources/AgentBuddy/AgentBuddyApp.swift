@@ -283,8 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // What you select in Zed and other apps, for agent windows' message boxes.
         SelectionWatcher.shared.enabled = { [weak settings] in settings?.selectionContext ?? false }
         SelectionWatcher.shared.servers = { [weak settings] in settings?.remoteHosts ?? [] }
-        SelectionWatcher.shared.editorsAllowed = { [weak settings] in settings?.selectionEditors ?? false }
-        SelectionWatcher.shared.allowEditors = { [weak settings] in settings?.selectionEditors = $0 }
+        SelectionWatcher.shared.extensionOn = { [weak settings] in settings?.selectionExtension ?? false }
         SelectionWatcher.shared.windowSource = { [weak self] window in self?.sessionWindows.source(of: window) }
         // What taking a Codex thread over would stop: its holder's other chats at work.
         SessionKeeper.shared.isWorking = { [weak model] key in model?.working.contains { $0.id == key } ?? false }

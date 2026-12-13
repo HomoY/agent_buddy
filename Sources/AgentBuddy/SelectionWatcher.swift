@@ -72,8 +72,7 @@ final class SelectionWatcher: ObservableObject {
         }
     }
     /// VS Code (or its kin), when it's the app you came from and keeps what you
-    /// select to itself: without Agent Buddy's extension, until you let Agent
-    /// Buddy switch on its screen reader mode.
+    /// select to itself: Agent Buddy's extension isn't telling.
     @Published private(set) var closedEditor: String?
     /// Whether Agent Buddy may read other apps' selections (Accessibility).
     @Published private(set) var trusted = AXIsProcessTrusted()
@@ -84,9 +83,8 @@ final class SelectionWatcher: ObservableObject {
     var servers: () -> [String] = { [] }
     /// An agent window's agent and session, for a selection made in it: ("Claude Code", "Fix the login page").
     var windowSource: (NSWindow) -> (app: String, title: String)? = { _ in nil }
-    /// Whether Agent Buddy may switch VS Code into screen reader mode (Settings), and setting it.
-    var editorsAllowed: () -> Bool = { false }
-    var allowEditors: (Bool) -> Void = { _ in }
+    /// Whether VS Code's selections come through Agent Buddy's extension (Settings).
+    var extensionOn: () -> Bool = { true }
 
     private var users = 0
     private var timer: Timer?
@@ -167,11 +165,10 @@ final class SelectionWatcher: ObservableObject {
         // What was copied before an agent window opened isn't news.
         lastCopy = NSPasteboard.general.changeCount
         // VS Code's extension writes what's selected while this is here.
-        EditorSelections.startWatching()
-        Diagnostics.log("selection: watching; Accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"), VS Code \(editorsAllowed() ? "on" : "off")")
-        if enabled(), editorsAllowed(), AXIsProcessTrusted() {
-            openEditors()
+        if extensionOn() {
+            EditorSelections.startWatching()
         }
+        Diagnostics.log("selection: watching; Accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"), VS Code's extension \(extensionOn() ? "on" : "off")")
         let timer = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -191,6 +188,17 @@ final class SelectionWatcher: ObservableObject {
         lastZedKey = nil
         closeEditors()
         EditorSelections.stopWatching()
+    }
+
+    /// The VS Code extension setting changed: tell the extension, if an agent window is open.
+    func extensionChanged() {
+        guard users > 0 else { return }
+        if extensionOn() {
+            EditorSelections.startWatching()
+        } else {
+            EditorSelections.stopWatching()
+        }
+        tick()
     }
 
     /// Hide it until the selection changes: dismissed, or sent with a prompt.
@@ -286,22 +294,22 @@ final class SelectionWatcher: ObservableObject {
         let pid = target.processIdentifier
         let isZed = bundleID.hasPrefix("dev.zed.Zed")
         let inFront = frontmost?.processIdentifier == pid
-        // VS Code says what's selected through Agent Buddy's extension, if it's
-        // there; else to Accessibility only in its screen reader mode.
+        // VS Code says what's selected only through Agent Buddy's extension (or a copy).
         let isEditor = Self.isVSCode(bundleID)
-        let shared = isEditor ? target.bundleURL.flatMap { EditorSelections.latest(appPath: $0.path) } : nil
-        let allowed = editorsAllowed()
+        let useExtension = extensionOn()
+        let shared = isEditor && useExtension ? target.bundleURL.flatMap { EditorSelections.latest(appPath: $0.path) } : nil
         // A webview in front instead of a text editor (LaTeX Workshop's PDF viewer):
         // its selection only Accessibility sees, with VS Code's accessibility on. With
         // its screen reader mode set off, that's quiet: no screen reader mode, no sounds.
         let webview = shared?.tab
         let quiet = shared?.accessibilitySupport == "off"
-        if isEditor, trusted, shared == nil ? allowed : webview != nil && (quiet || allowed) {
+        if isEditor, trusted, webview != nil, quiet {
             openEditor(target)
-        } else if !switched.isEmpty, shared == nil ? !allowed : !(quiet || webview != nil && allowed) {
+        } else if !switched.isEmpty, shared == nil || !quiet {
+            // Back as it was; also what an earlier Agent Buddy switched on for its screen reader mode.
             closeEditors()
         }
-        let closed = isEditor && shared == nil && trusted && !allowed ? name : nil
+        let closed = isEditor && shared == nil && useExtension ? name : nil
         if closed != closedEditor {
             closedEditor = closed
         }
@@ -436,35 +444,6 @@ final class SelectionWatcher: ObservableObject {
 
     private func installed(_ failed: String?, in app: String) {
         installNote = failed ?? "Installed. Select something in \(app): it shows here."
-    }
-
-    /// Asks first, since VS Code changes while it's in screen reader mode; then switches it on.
-    func offerEditors(_ app: String) {
-        let alert = NSAlert()
-        alert.messageText = "Read what you select in \(app)?"
-        alert.informativeText = """
-            \(app) tells other apps what you select only in its screen reader mode. Agent Buddy can switch that on \
-            while an agent window is open, the way a screen reader does, and back off after.
-
-            Meanwhile \(app) shows \u{201C}Screen Reader Optimized\u{201D} in its status bar and may play accessibility \
-            sounds (turn them down with the setting accessibility.signalOptions.volume). It also asks once whether \
-            you use a screen reader: close that notice, as No stops it sharing.
-
-            You can turn this off in Agent Buddy's settings.
-            """
-        alert.addButton(withTitle: "Switch On")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        allowEditors(true)
-        openEditors()
-        tick()
-    }
-
-    /// Every VS Code (and kin) running, into screen reader mode.
-    private func openEditors() {
-        for app in NSWorkspace.shared.runningApplications where Self.isVSCode(app.bundleIdentifier ?? "") {
-            openEditor(app)
-        }
     }
 
     /// As a screen reader does, through Electron's AXManualAccessibility; left
