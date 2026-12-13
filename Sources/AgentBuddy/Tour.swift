@@ -558,7 +558,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         // General, and servers.
         var general: [Shot] = []
         if let shot = await shot(page(.general), mark: ["Agents to track"], title: "Settings › General",
-                                 detail: "Updates first (untick to stay on this version), then the agents to track, selections, agent windows connecting as they open, what happens while agents work, and launch at login.") {
+                                 detail: "How often limits refresh first; then updates (untick to stay on this version), the agents to track, selections, agent windows connecting as they open, what happens while agents work, and launch at login.") {
             general.append(shot)
         }
         if let shot = await shot(page(.servers), mark: ["gpu-box"], title: "Settings › Servers",
