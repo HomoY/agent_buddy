@@ -41,13 +41,22 @@ enum AwakeSelfTest {
         var posts: [(String, String)] = []
         var removals = 0
         var enabled = true
+        var waiting: [() -> Void] = []
+        /// macOS's lock screen coming up: every wait that was started runs (only the latest posts).
+        func lockScreenUp() { let due = waiting; waiting = []; due.forEach { $0() } }
         let status = LockScreenStatus(post: { _, title, body in posts.append((title, body)) }, remove: { _ in removals += 1 })
         status.enabled = { enabled }
+        status.later = { delay, work in
+            if delay < 1 { check(false, "waits a moment for the lock screen, not \(delay)s") }
+            waiting.append(work)
+        }
         status.update([claude])
         check(posts.isEmpty, "unlocked: nothing posted")
         status.setLocked(true)
+        check(posts.isEmpty && waiting.count == 1, "just locked, the screen still off: not yet, or macOS mutes it; it waits for the lock screen")
+        lockScreenUp()
         check(posts.count == 1 && posts.last?.0 == "Claude Code is working" && posts.last?.1.hasPrefix("Claude Code · head_show · since") == true,
-              "locked: the agent at work, \(posts.last.map { "\($0.0) / \($0.1)" } ?? "none")")
+              "the lock screen up: the agent at work, \(posts.last.map { "\($0.0) / \($0.1)" } ?? "none")")
         check(posts.last?.1.hasSuffix("\n\u{201C}Fix it\u{201D}") == true, "and what it's working on")
         status.update([claude])
         check(posts.count == 1, "the same agents: no new alert")
@@ -56,15 +65,37 @@ enum AwakeSelfTest {
               "another starts: the list changes")
         status.update([codex])
         check(posts.count == 3 && posts.last?.0 == "Codex is working", "one finishes: it leaves the list")
+        status.screenSlept()
+        status.update([claude, codex])
+        check(posts.count == 3, "the screen off: nothing posted, macOS would mute it")
+        status.screenWoke()
+        check(posts.count == 3, "the screen back on: not till the lock screen's up")
+        lockScreenUp()
+        check(posts.count == 4 && posts.last?.0 == "2 agents are working", "then the agents at work, posted afresh")
+        status.screenSlept()
+        status.screenWoke()
+        lockScreenUp()
+        check(posts.count == 5, "the screen off and on again, the same agents: posted afresh, as the one before sat muted")
         status.setLocked(false)
         check(removals == 1, "unlocked: the list goes")
         status.setLocked(true)
-        check(posts.count == 4, "locked again: it's back")
+        status.screenSlept()
+        status.screenWoke()
+        lockScreenUp()
+        check(posts.count == 6, "locked, the screen blinking off and on as it locks: posted once, \(posts.count - 5) times")
+        status.setLocked(false)
+        status.setLocked(true)
+        status.setLocked(false)
+        lockScreenUp()
+        check(posts.count == 6, "unlocked before the lock screen came up: nothing posted")
+        status.setLocked(true)
+        lockScreenUp()
+        check(posts.count == 7, "locked again: it's back")
         status.update([])
-        check(removals == 2, "no agent working: it goes")
+        check(removals == 3, "no agent working: it goes")
         enabled = false
         status.update([claude])
-        check(posts.count == 4, "off in Settings: nothing on the lock screen")
+        check(posts.count == 7, "off in Settings: nothing on the lock screen")
 
         // With the lid closed: macOS's sleep off while agents work (pmset stood in for: nothing changes here).
         print("With the lid closed")
@@ -121,6 +152,7 @@ enum AwakeSelfTest {
         var tagged: [String] = []
         let tagging = LockScreenStatus(post: { _, _, body in tagged.append(body) }, remove: { _ in })
         tagging.tag = { "Kept awake till they're done, lid closed too" }
+        tagging.later = { _, work in work() }
         tagging.update([claude])
         tagging.setLocked(true)
         check(tagged.last?.hasPrefix("Kept awake till they're done, lid closed too\nClaude Code · head_show") == true,

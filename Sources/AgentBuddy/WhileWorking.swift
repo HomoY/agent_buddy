@@ -190,20 +190,38 @@ final class LidKeeper {
 @MainActor
 final class LockScreenStatus {
     static let id = "agents-working"
+    /// How long macOS takes, after the lock or the screen coming back on while locked, to show its lock screen.
+    /// A note that arrives before then, while the screen is still off, is muted and left off the lock screen:
+    /// on some Macs ⌃⌘Q turns the screen off for half a second before the lock screen comes up.
+    static let settle: TimeInterval = 2
 
     private let post: (_ id: String, _ title: String, _ body: String) -> Void
     private let remove: (_ ids: [String]) -> Void
     private var locked = false
+    private var screenOff = false
+    /// The lock screen is up and showing: a note posted now is seen.
+    private var showing = false
+    /// Each wait for the lock screen bumps it, so only the latest one posts.
+    private var waits = 0
     private var working: [WorkingSession] = []
     private var shown: [String] = []
     private var observers: [NSObjectProtocol] = []
     var enabled: () -> Bool = { true }
     /// A line above the agents, as the Mac is kept awake for them ("…lid closed too"); nil, none.
     var tag: () -> String? = { nil }
+    /// Runs the post once the lock screen's up; the self-test runs it when it likes.
+    var later: (_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> Void = { delay, work in
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            work()
+        }
+    }
 
     init(notifier: Notifier) {
         post = { [weak notifier] id, title, body in
             Diagnostics.log("lock screen: \(title)")
+            // Out with the one already there, so this one shows anew rather than updating one macOS kept quiet.
+            notifier?.removeDelivered([id])
             notifier?.postStatus(id: id, title: title, body: body)
         }
         remove = { [weak notifier] ids in
@@ -228,6 +246,13 @@ final class LockScreenStatus {
                 }
             })
         }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers.append(workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.screenSlept() }
+        })
+        observers.append(workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.screenWoke() }
+        })
     }
 
     func update(_ working: [WorkingSession]) {
@@ -235,17 +260,50 @@ final class LockScreenStatus {
         refresh()
     }
 
-    /// For the self-test.
+    /// For the self-test too.
     func setLocked(_ value: Bool) {
         locked = value
-        refresh()
+        showing = false
+        if value {
+            awaitLockScreen()
+        } else {
+            waits += 1
+            refresh()
+        }
     }
 
-    private func refresh() {
+    func screenSlept() {
+        screenOff = true
+        showing = false
+        waits += 1
+    }
+
+    func screenWoke() {
+        screenOff = false
+        if locked {
+            Diagnostics.log("screen on, locked")
+            awaitLockScreen()
+        }
+    }
+
+    /// Posts once the lock screen's had time to come up, afresh: one posted while the screen was off sits muted.
+    private func awaitLockScreen() {
+        waits += 1
+        let wait = waits
+        later(Self.settle) { [weak self] in
+            guard let self, wait == self.waits, self.locked, !self.screenOff else { return }
+            self.showing = true
+            self.refresh(afresh: true)
+        }
+    }
+
+    private func refresh(afresh: Bool = false) {
         let ids = working.map(\.id)
         if locked && enabled() && !working.isEmpty {
+            // Not yet up (or the screen's off): it's posted when it is.
+            guard showing else { return }
             // The same agents still at work: leave it as it is, rather than alert again.
-            guard ids != shown else { return }
+            guard afresh || ids != shown else { return }
             shown = ids
             post(Self.id, Self.title(working), [tag(), Self.body(working, now: Date())].compactMap { $0 }.joined(separator: "\n"))
         } else if !shown.isEmpty {
