@@ -967,11 +967,8 @@ struct SettingsPage: View {
         UpdatesSettings(updater: Updater.shared)
         group("Agents to track") {
             Toggle("Claude", isOn: $settings.trackClaude)
-            Toggle("ChatGPT (Codex limits)", isOn: $settings.trackCodex)
-            Toggle("OpenAI's next reset of everyone's Codex limits", isOn: $settings.codexResets)
-                .disabled(!settings.trackCodex)
-                .padding(.leading, 18)
-                .help("Shown under Codex's limits only while one is announced, from codex-reset.com, a community tracker")
+            Toggle("OpenAI", isOn: $settings.trackCodex)
+                .help("Codex's limits on your ChatGPT plan, and OpenAI's next reset of everyone's Codex limits while one is announced (from codex-reset.com, a community tracker)")
             Toggle("Copilot", isOn: $settings.trackCopilot)
         }
         group("Selections") {

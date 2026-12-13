@@ -81,7 +81,13 @@ final class AppSettings: ObservableObject {
     @Published var checkUpdates: Bool { didSet { defaults.set(checkUpdates, forKey: "updates.check") } }
     @Published var installUpdates: Bool { didSet { defaults.set(installUpdates, forKey: "updates.install") } }
     @Published var trackClaude: Bool { didSet { defaults.set(trackClaude, forKey: "track.claude") } }
-    @Published var trackCodex: Bool { didSet { defaults.set(trackCodex, forKey: "track.codex") } }
+    /// OpenAI: Codex's limits, and with them OpenAI's next reset of everyone's.
+    @Published var trackCodex: Bool {
+        didSet {
+            defaults.set(trackCodex, forKey: "track.codex")
+            codexResets = trackCodex
+        }
+    }
     @Published var trackCopilot: Bool { didSet { defaults.set(trackCopilot, forKey: "track.copilot") } }
     @Published var notifyClaudeJobs: Bool { didSet { defaults.set(notifyClaudeJobs, forKey: "notify.jobs.claude") } }
     @Published var notifyCodexJobs: Bool { didSet { defaults.set(notifyCodexJobs, forKey: "notify.jobs.codex") } }
@@ -177,7 +183,8 @@ final class AppSettings: ObservableObject {
         keepAwake = defaults.bool(forKey: "awake.enabled")
         keepDisplayAwake = defaults.bool(forKey: "awake.display")
         lockScreenStatus = defaults.bool(forKey: "lock.status")
-        codexResets = defaults.bool(forKey: "codex.resets")
+        // On whenever OpenAI is tracked: it isn't a choice of its own any more.
+        codexResets = defaults.bool(forKey: "track.codex")
         notifyCodexResets = defaults.bool(forKey: "notify.codexResets")
         selectionContext = defaults.bool(forKey: "selection.context")
         selectionEditors = defaults.bool(forKey: "selection.editors")

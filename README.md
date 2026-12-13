@@ -139,7 +139,7 @@ The numbers show in a small floating panel above your windows, on every Space an
 
 **Menu bar.** The menu bar shows Agent Buddy's symbol. Click it for the details. Right-click it to hide or show the floating panel, or to quit. In Settings, **Menu bar shows** can switch it to the usage numbers or hide it. The menu bar item and the floating panel can't both be hidden, so Agent Buddy is always reachable. Click the item to see every limit with its reset time, plus your recent jobs.
 
-**Everyone's next Codex reset.** Besides your own weekly limit, OpenAI now and then resets everyone's Codex limits early. When it has announced the next one, Agent Buddy shows when under ChatGPT's limits, with a countdown and what was said; otherwise nothing shows. The data comes from [codex-reset.com](https://codex-reset.com/), a community tracker that isn't OpenAI's. It's asked at most every 10 minutes, and credited where it shows, as the site asks. Turn it off under **Settings › General › Agents to track**; **Settings › Reminders › OpenAI resets everyone's Codex limits** reminds you when one lands (off unless you turn it on).
+**Everyone's next Codex reset.** Besides your own weekly limit, OpenAI now and then resets everyone's Codex limits early. When it has announced the next one, Agent Buddy shows when under ChatGPT's limits, with a countdown and what was said; otherwise nothing shows. The data comes from [codex-reset.com](https://codex-reset.com/), a community tracker that isn't OpenAI's. It's asked at most every 10 minutes, and credited where it shows, as the site asks. It's on whenever **OpenAI** is ticked under **Settings › General › Agents to track**; **Settings › Reminders › OpenAI resets everyone's Codex limits** reminds you when one lands (off unless you turn it on).
 
 ## Reminders
 
@@ -296,7 +296,7 @@ Build releases on the Mac with your Apple Development certificate (as `scripts/b
 
 ## How it works
 
-Nothing leaves your Mac except the usage requests each vendor's own tools already make, and the codex-reset.com forecast (unless you turn it off). Opening a server job's history runs one short script over SSH that sends back that session's prompts (cut short) and answers. Sending a prompt from a window runs the agent's own command, on the server over SSH for a server's session.
+Nothing leaves your Mac except the usage requests each vendor's own tools already make, and the codex-reset.com forecast (while OpenAI is tracked). Opening a server job's history runs one short script over SSH that sends back that session's prompts (cut short) and answers. Sending a prompt from a window runs the agent's own command, on the server over SSH for a server's session.
 
 - **Claude:** starts `claude -p` in stream-json mode with hooks and MCP servers disabled and no session saved, asks `get_usage`, then stops it. No message is sent to a model. Your Claude Code sign-in is used as is.
 - **ChatGPT (Codex):** starts `codex app-server` (your installed Codex CLI, or the one inside ChatGPT.app), asks for rate limits, then stops it. If that fails, it uses the latest rate-limit snapshot in `~/.codex/sessions`.
