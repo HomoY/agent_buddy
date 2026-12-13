@@ -368,6 +368,7 @@ swift run AgentBuddyChecks --watch 60                                         # 
 .build/release/AgentBuddy --probe-window [--app] [SECONDS] <session log>...  # an agent window per log (on copies): CPU each second, memory and GPU, sitting, waiting, streaming, mostly out of sight
 .build/debug/AgentBuddy --selftest-markdown [PNG]                             # draw a sample answer (formulas, code, a table) and check it
 .build/debug/AgentBuddy --working                                           # the agents working now, and what keeping awake would hold
+.build/debug/AgentBuddy --time-tokens                                       # how long Token Usage's sums take on this Mac's logs
 .build/debug/AgentBuddy --selftest-awake                                    # hold and release "keep awake", checked in macOS's power assertions
 ```
 

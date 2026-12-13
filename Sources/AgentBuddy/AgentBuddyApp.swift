@@ -84,6 +84,10 @@ enum AgentBuddyMain {
             }
             return
         }
+        if arguments.contains("--time-tokens") {
+            app.setActivationPolicy(.prohibited)
+            exit(TimeTokensCommand.run())
+        }
         if arguments.contains("--working") {
             app.setActivationPolicy(.prohibited)
             exit(WorkingCommand.run())

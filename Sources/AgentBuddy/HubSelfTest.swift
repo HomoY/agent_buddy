@@ -63,6 +63,7 @@ enum HubSelfTest {
         }
         check(picked.count == ComparedItem.most && picked.first?.key == "c" && Set(picked.map(\.slot)).count == ComparedItem.most,
               "at most \(ComparedItem.most), the first leaving, each its own colour")
+        check(clickPicksAtOnce(model: model, jobs: jobs), "a click on a session picks it at once, not after the double-click time")
         check(TokenUsagePage.share(1, of: 300) == "<1%" && TokenUsagePage.share(150, of: 300) == "50%" && TokenUsagePage.share(0, of: 0) == "0%",
               "shares: <1%, 50%, nothing of nothing")
 
@@ -187,6 +188,56 @@ enum HubSelfTest {
         }
         print(failures == 0 ? "Hub self-test passed." : "\(failures) hub check(s) failed.")
         return failures == 0 ? 0 : 1
+    }
+
+    /// Sessions and projects in a window of its own, off screen: one real click on
+    /// its first row, and whether that row's picked within a tenth of a second.
+    @MainActor
+    private static func clickPicksAtOnce(model: AppModel, jobs: [JobTokens]) -> Bool {
+        final class Picked: ObservableObject {
+            @Published var list: [ComparedItem] = []
+        }
+        struct Host: View {
+            @ObservedObject var picked: Picked
+            let jobs: [JobTokens]
+            var body: some View {
+                TokenBreakdown(jobs: jobs, loading: false, compared: $picked.list)
+                    .frame(width: 760)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        /// Takes the first click, as the window you're working in does (this one's in the background).
+        final class FirstClick<Content: View>: NSHostingView<Content> {
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        }
+        let picked = Picked()
+        // On screen but fully transparent: nothing shows, and it isn't made key.
+        let origin = NSScreen.main?.visibleFrame.origin ?? .zero
+        let window = NSWindow(contentRect: NSRect(origin: origin, size: NSSize(width: 800, height: 600)), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.contentView = FirstClick(rootView: Host(picked: picked, jobs: jobs).environmentObject(model))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        // The first row's name: below the card's title and its help.
+        let point = NSPoint(x: 300, y: 600 - 108)
+        // Through the app's event queue, as a real click comes.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        let start = Date()
+        while picked.list.isEmpty, Date().timeIntervalSince(start) < 1 {
+            if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.005), inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+        }
+        let took = Date().timeIntervalSince(start)
+        print("        (picked after \(Int(took * 1000)) ms: \(picked.list.map(\.name)))")
+        return !picked.list.isEmpty && took < 0.1
     }
 
     /// The Backup page's samples: what a Mac's agents might keep.

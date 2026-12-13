@@ -193,10 +193,16 @@ struct TokenBreakdown: View {
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(picked != nil ? Theme.fillSelected : hovered ? Theme.fillHover : Color.clear))
             .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: open)
+            // Each click at once: with a double-click gesture beside it, SwiftUI holds every
+            // click back for the double-click time (half a second) to see if a second follows.
+            // So one gesture, and the second click of a double click opens it.
             .onTapGesture {
-                let held = NSEvent.modifierFlags
-                pick(held.contains(.control) || held.contains(.command))
+                if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                    open()
+                } else {
+                    let held = NSEvent.modifierFlags
+                    pick(held.contains(.control) || held.contains(.command))
+                }
             }
             .help("\(value.formatted()) tokens")
         }
