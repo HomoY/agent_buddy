@@ -45,6 +45,21 @@ public struct WorkingSession: Identifiable, Equatable, Sendable {
         }
         return parts.joined(separator: " · ")
     }
+
+    /// "2 jobs running by Claude Code, 1 job by Codex": how many each agent has at
+    /// work, most first; nil, none.
+    public static func jobs(_ working: [WorkingSession]) -> String? {
+        guard !working.isEmpty else { return nil }
+        let counts = Dictionary(grouping: working, by: \.agent).mapValues(\.count)
+        let rank = { (agent: Agent) in Agent.allCases.firstIndex(of: agent) ?? 0 }
+        let agents = counts.keys.sorted { counts[$0, default: 0] != counts[$1, default: 0] ? counts[$0, default: 0] > counts[$1, default: 0] : rank($0) < rank($1) }
+        return agents.enumerated().map { index, agent in
+            let count = counts[agent, default: 0]
+            let jobs = "\(count) job\(count == 1 ? "" : "s")"
+            return index == 0 ? "\(jobs) running by \(agent.clientName)" : "\(jobs) by \(agent.clientName)"
+        }
+        .joined(separator: ", ")
+    }
 }
 
 /// Which sessions in a turn still count as working: a turn that was cut off

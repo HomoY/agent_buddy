@@ -80,7 +80,6 @@ final class Tour: NSObject, NSApplicationDelegate {
         let settings = AppSettings(defaults: defaults)
         settings.remoteHosts = ["gpu-box", "build-server"]
         settings.keepAwake = true
-        settings.lockScreenStatus = true
         settings.selectionContext = true
         settings.reminderStyle = .both
         self.settings = settings
@@ -571,13 +570,13 @@ final class Tour: NSObject, NSApplicationDelegate {
 
         // Keep agents working.
         var working: [Shot] = []
-        if let shot = await shot(page(.general), mark: ["Keep the Mac awake while an agent is working", "Even with the lid closed", "Show working agents on the lock screen"],
+        if let shot = await shot(page(.general), mark: ["Keep the Mac awake while an agent is working"],
                                  title: "Keep agents working",
-                                 detail: "Keep the Mac awake while one works, even with the lid closed if you like, and list the agents at work on the lock screen.") {
+                                 detail: "One tick: the Mac stays awake while an agent works, once set up with the lid closed too, and the agents show under your name on the lock screen.") {
             working.append(shot)
         }
-        if let shot = await shot(page(.general), mark: ["Working now, keeping the Mac awake"], title: "Who's working now",
-                                 detail: "The agents at work right now, here and on your servers; the Mac sleeps again when they're done.") {
+        if let shot = await shot(page(.general), mark: ["1 job running by Claude Code, 1 job by Codex"], title: "Who's working now",
+                                 detail: "How many jobs each agent has at work, here and on your servers; the Mac sleeps again when they're done.") {
             working.append(shot)
         }
         write(working, to: "4-settings/while-working.gif")

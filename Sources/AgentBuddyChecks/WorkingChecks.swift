@@ -14,6 +14,11 @@ func checkWorking() {
     check(WorkingRule.without([stopped, elsewhere], stopped: ["claude|gpu|s1": stoppedAt]).map(\.id) == ["codex||s2"]
           && WorkingRule.without([resumed], stopped: ["claude|gpu|s1": stoppedAt]).count == 1,
           "a prompt stopped from here: its session isn't at work, unless it writes more after")
+    var another = stopped
+    another.sessionID = "s3"
+    check(WorkingSession.jobs([elsewhere, stopped, another]) == "2 jobs running by Claude Code, 1 job by Codex"
+          && WorkingSession.jobs([elsewhere]) == "1 job running by Codex" && WorkingSession.jobs([]) == nil,
+          "how many jobs each agent has at work, most first")
     let watcher = TranscriptWatcher(roots: TranscriptWatcher.Roots(
         claudeProjects: URL(fileURLWithPath: "/nonexistent/claude"), codexSessions: URL(fileURLWithPath: "/nonexistent/codex"),
         codexIndex: nil, copilotSessions: URL(fileURLWithPath: "/nonexistent/copilot")))

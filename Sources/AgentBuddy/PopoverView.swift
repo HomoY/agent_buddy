@@ -1184,142 +1184,50 @@ struct SettingsPage: View {
 
 }
 
-/// Settings ▸ General ▸ Keep agents working: keeping the Mac awake (lid closed too), the lock screen's list,
-/// and who's working now.
-/// Under "Even with the lid closed": what it does, its rule set up or not, and whether it's at work.
-/// The agents at work under your name on the lock screen: its helper set up
-/// (your admin password, once), or taken away again.
-struct LockMessageSetup: View {
+/// Settings ▸ General ▸ Keep agents working: one tick, how many jobs each agent
+/// has at work, and the setup (your admin password, once) for the lid closed and
+/// the lock screen.
+struct WhileWorkingSettings: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
-    @Binding var isSetUp: Bool
+    @State private var isSetUp = KeepWorking.isSetUp
     @State private var problem: String?
     @State private var busy = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Under your name, as the lock screen\u{2019}s message (System Settings \u{25B8} Lock Screen): who\u{2019}s working, and whether the Mac\u{2019}s kept awake for them. A message of yours stays, under it, and is back as it was when they\u{2019}re done.")
-                .uiFont(10.5)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if !isSetUp {
-                HStack(spacing: 8) {
-                    Label("Needs your admin password once, for a helper that writes that message and nothing else.", systemImage: "lock")
-                        .uiFont(10.5)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Set Up\u{2026}") { setUp() }
-                        .controlSize(.small)
-                        .disabled(busy)
-                }
-            } else if settings.lockScreenStatus {
-                if model.lockMessageUp {
-                    Label("Under your name now, till they\u{2019}re done.", systemImage: "person.crop.circle.badge.checkmark")
-                        .uiFont(10.5, weight: .medium)
-                        .foregroundStyle(Theme.success)
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Keep the Mac awake while an agent is working", isOn: $settings.keepAwake)
+                .onChange(of: settings.keepAwake) { _ in model.applyWorking() }
+                .help("Like Codex's \u{201C}Prevent sleep while running\u{201D}, for every agent here and on your servers")
+            Label(WorkingSession.jobs(model.working) ?? "No agent is working right now.",
+                  systemImage: model.working.isEmpty ? "moon.zzz" : model.keepingAwake ? "cup.and.saucer.fill" : "hammer.fill")
+                .uiFont(10.5, weight: model.working.isEmpty ? .regular : .medium)
+                .foregroundStyle(model.working.isEmpty ? .secondary : .primary)
+                .help(model.working.map { "\($0.label) \u{00B7} since \(Format.clock($0.since, now: model.now))" }.joined(separator: "\n"))
+            if settings.keepAwake {
+                if isSetUp {
+                    HStack(spacing: 6) {
+                        Text(model.lid.lowOnBattery
+                             ? "Below \(LidKeeper.lowBattery)% battery, closing the lid sleeps it."
+                             : "With the lid closed too, and under your name on the lock screen.")
+                        Button("Undo\u{2026}") { remove() }
+                            .buttonStyle(.link)
+                            .disabled(busy)
+                            .help("Takes away what Set Up put in place, your lock screen message back as it was (asks for your admin password)")
+                    }
+                    .uiFont(10.5)
+                    .foregroundStyle(.secondary)
                 } else {
-                    Label("Ready: it goes up when an agent starts working.", systemImage: "checkmark.circle")
-                        .uiFont(10.5)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if isSetUp {
-                Button("Remove the helper\u{2026}") { remove() }
-                    .buttonStyle(.link)
-                    .uiFont(10.5)
-                    .disabled(busy)
-                    .help("Puts your lock screen message back and takes the helper away (asks for your admin password)")
-            }
-            if let problem {
-                Text(problem)
-                    .uiFont(10.5)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.leading, 18)
-    }
-
-    private func setUp() {
-        busy = true
-        problem = nil
-        Task.detached {
-            let failed = LockMessage.setUp()
-            await MainActor.run {
-                busy = false
-                problem = failed
-                isSetUp = LockMessage.installed
-                model.applyWorking()
-            }
-        }
-    }
-
-    private func remove() {
-        busy = true
-        problem = nil
-        // Yours back while the helper's still there to write it, and nothing up again meanwhile.
-        model.lockMessage.held = true
-        model.lockMessage.show(nil)
-        Task.detached {
-            let failed = LockMessage.remove()
-            await MainActor.run {
-                busy = false
-                problem = failed
-                isSetUp = LockMessage.installed
-                model.lockMessage.held = false
-                model.applyWorking()
-            }
-        }
-    }
-}
-
-struct LidClosedSetup: View {
-    @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var model: AppModel
-    @State private var isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
-    @State private var problem: String?
-    @State private var busy = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(settings.keepAwakeLidClosed
-                 ? "Closing the lid doesn't sleep the Mac while an agent works: macOS's sleep is off until none is, until Agent Buddy quits, or below 20% battery. A closed Mac in a bag stays awake, and warm, meanwhile."
-                 : "Closing the lid sleeps the Mac, and agents stop till it opens. Tick this to keep them working with it closed.")
-                .uiFont(10.5)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if settings.keepAwakeLidClosed {
-                if !isSetUp {
                     HStack(spacing: 8) {
-                        Label("Needs your admin password once, to let Agent Buddy switch sleep off and on (just those two commands).",
-                              systemImage: "lock")
+                        Text("Set it up to keep them working with the lid closed, and to show them under your name on the lock screen (your admin password, once).")
                             .uiFont(10.5)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Set Up\u{2026}") { setUp() }
                             .controlSize(.small)
                             .disabled(busy)
                     }
-                } else if model.keepingAwakeLidClosed {
-                    Label("Sleep is off now: agents keep working with the lid closed.", systemImage: "laptopcomputer")
-                        .uiFont(10.5, weight: .medium)
-                        .foregroundStyle(Theme.success)
-                } else if model.lid.lowOnBattery {
-                    Label("Sleep stays on: the battery is below \(LidKeeper.lowBattery)%.", systemImage: "battery.25")
-                        .uiFont(10.5)
-                        .foregroundStyle(.orange)
-                } else {
-                    Label("Ready: sleep goes off when an agent starts working.", systemImage: "checkmark.circle")
-                        .uiFont(10.5)
-                        .foregroundStyle(.secondary)
                 }
-            }
-            if isSetUp {
-                Button("Remove the rule\u{2026}") { remove() }
-                    .buttonStyle(.link)
-                    .uiFont(10.5)
-                    .disabled(busy)
-                    .help("Takes away the rule that lets Agent Buddy switch sleep off and on (asks for your admin password)")
             }
             if let problem {
                 Text(problem)
@@ -1334,11 +1242,11 @@ struct LidClosedSetup: View {
         busy = true
         problem = nil
         Task.detached {
-            let failed = LidKeeper.setUp()
+            let failed = KeepWorking.setUp()
             await MainActor.run {
                 busy = false
                 problem = failed
-                isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
+                isSetUp = KeepWorking.isSetUp
                 model.applyWorking()
             }
         }
@@ -1347,97 +1255,18 @@ struct LidClosedSetup: View {
     private func remove() {
         busy = true
         problem = nil
-        model.letSleep()
+        // Sleep on and your message back while the rules still allow it, and nothing up again meanwhile.
+        model.lockMessage.held = true
+        model.quitting()
         Task.detached {
-            let failed = LidKeeper.remove()
+            let failed = KeepWorking.remove()
             await MainActor.run {
                 busy = false
                 problem = failed
-                isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
+                isSetUp = KeepWorking.isSetUp
+                model.lockMessage.held = false
                 model.applyWorking()
             }
         }
-    }
-}
-
-struct WhileWorkingSettings: View {
-    @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var model: AppModel
-    @State private var lockMessageSetUp = LockMessage.installed
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Keep the Mac awake while an agent is working", isOn: $settings.keepAwake)
-            Toggle("Keep the display on too", isOn: $settings.keepDisplayAwake)
-                .disabled(!settings.keepAwake)
-                .padding(.leading, 18)
-            Toggle("Even with the lid closed", isOn: $settings.keepAwakeLidClosed)
-                .disabled(!settings.keepAwake)
-                .padding(.leading, 18)
-                .onChange(of: settings.keepAwakeLidClosed) { _ in model.applyWorking() }
-            note("Like Codex's \u{201C}Prevent sleep while running\u{201D}, for every agent here and on your servers.")
-            LidClosedSetup()
-                .padding(.leading, 18)
-            Toggle("Show working agents on the lock screen", isOn: $settings.lockScreenStatus)
-                .onChange(of: settings.lockScreenStatus) { _ in model.applyWorking() }
-            LockMessageSetup(isSetUp: $lockMessageSetUp)
-            if !lockMessageSetUp {
-                note("Till then, a quiet notification lists them while the Mac is locked. It needs Agent Buddy\u{2019}s notifications on, with Show previews: Always; a Focus hides it unless Agent Buddy is among its allowed apps.")
-            }
-            if settings.lockScreenStatus && !lockMessageSetUp {
-                if model.notificationStatus != .allowed && model.notificationStatus != .unknown {
-                    Label("Notifications are off for Agent Buddy, so nothing can show on the lock screen.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .uiFont(10.5)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 14) {
-                    Button(model.notificationStatus == .allowed ? "Notification settings\u{2026}" : "Turn on notifications\u{2026}") {
-                        openNotificationSettings()
-                    }
-                    Button("Focus settings\u{2026}") { openFocusSettings() }
-                }
-                .buttonStyle(.link)
-                .uiFont(10.5)
-            }
-            working
-        }
-    }
-
-    @ViewBuilder
-    private var working: some View {
-        if model.working.isEmpty {
-            Label("No agent is working right now.", systemImage: "moon.zzz")
-                .uiFont(10.5)
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                Label(model.keepingAwake ? "Working now, keeping the Mac awake:" : "Working now:",
-                      systemImage: model.keepingAwake ? "cup.and.saucer.fill" : "hammer.fill")
-                    .uiFont(10.5, weight: .medium)
-                ForEach(model.working) { session in
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("\(session.label) \u{00B7} since \(Format.clock(session.since, now: model.now))")
-                            .lineLimit(1)
-                        if let work = session.work {
-                            Text("\u{201C}\(work)\u{201D}")
-                                .lineLimit(1)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .uiFont(10.5)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 20)
-                }
-            }
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .uiFont(10.5)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }

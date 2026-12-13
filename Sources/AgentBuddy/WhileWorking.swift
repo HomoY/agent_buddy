@@ -134,26 +134,6 @@ final class LidKeeper {
         "# Agent Buddy: switch sleep off while agents work with the lid closed, and on again.\n"
             + "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0\n"
     }
-
-    /// Sets the rule up: checked with visudo, then put in place. macOS asks for an
-    /// admin password. Nil when it worked, else why not.
-    nonisolated static func setUp(user: String = NSUserName()) -> String? {
-        let draft = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-sleep-\(UUID().uuidString.prefix(8))")
-        defer { try? FileManager.default.removeItem(at: draft) }
-        do {
-            try rule(user: user).write(to: draft, atomically: true, encoding: .utf8)
-        } catch {
-            return "The rule couldn't be written: \(error.localizedDescription)"
-        }
-        guard AdminRule.check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
-        return AdminRule.administrator("/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
-    }
-
-    /// Takes the rule away again (macOS asks for an admin password), sleep on first.
-    nonisolated static func remove() -> String? {
-        _ = pmset(false)
-        return AdminRule.administrator("/bin/rm -f '\(rulePath)'")
-    }
 }
 
 /// Rules that let Agent Buddy run a command or two as root without asking:
@@ -259,13 +239,10 @@ final class LockMessage {
         }
     }
 
-    /// Who's working, then whether the Mac's kept awake for them.
+    /// How many jobs each agent has at work, then whether the Mac's kept awake for them.
     static func text(_ working: [WorkingSession], awake: String?) -> String? {
-        guard let first = working.first else { return nil }
-        let named = working.prefix(3).map(\.label).joined(separator: ", ")
-        let more = working.count > 3 ? " and \(working.count - 3) more" : ""
-        let who = working.count == 1 ? "\(first.label) is working" : "\(working.count) agents are working: \(named)\(more)"
-        return [who, awake].compactMap { $0 }.joined(separator: "\n")
+        guard let jobs = WorkingSession.jobs(working) else { return nil }
+        return ["Agent Buddy: \(jobs)", awake].compactMap { $0 }.joined(separator: "\n")
     }
 
     nonisolated static var installed: Bool {
@@ -284,21 +261,13 @@ final class LockMessage {
         return process.terminationStatus == 0
     }
 
-    /// The lock screen message now, as System Settings has it; nil, none.
+    /// The lock screen message now, as System Settings has it; nil, none. Read
+    /// through cfprefsd, not `defaults read`, which prints "·" as "\267".
     nonisolated static func read() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        process.arguments = ["read", "/Library/Preferences/com.apple.loginwindow", "LoginwindowText"]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        var text = String(decoding: data, as: UTF8.self)
-        if text.hasSuffix("\n") { text.removeLast() }
-        return text.isEmpty ? nil : text
+        let domain = "com.apple.loginwindow" as CFString
+        CFPreferencesSynchronize(domain, kCFPreferencesAnyUser, kCFPreferencesAnyHost)
+        let text = CFPreferencesCopyValue("LoginwindowText" as CFString, domain, kCFPreferencesAnyUser, kCFPreferencesAnyHost) as? String
+        return text.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The helper: one argument sets the message, none takes it away; nothing else.
@@ -321,31 +290,46 @@ final class LockMessage {
         "# Agent Buddy: the agents at work under your name on the lock screen, and gone after.\n"
             + "\(user) ALL=(root) NOPASSWD: \(helperPath)\n"
     }
+}
 
-    /// Puts the helper (root's, in a folder only root can write) and its rule in
-    /// place. macOS asks for an admin password. Nil when it worked, else why not.
-    nonisolated static func setUp(user: String = NSUserName()) -> String? {
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-lock-\(UUID().uuidString.prefix(8))")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let helper = scratch.appendingPathComponent("helper"), draft = scratch.appendingPathComponent("rule")
-        do {
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-            try script.write(to: helper, atomically: true, encoding: .utf8)
-            try rule(user: user).write(to: draft, atomically: true, encoding: .utf8)
-        } catch {
-            return "The helper couldn't be written: \(error.localizedDescription)"
-        }
-        guard AdminRule.check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
-        let folder = (helperPath as NSString).deletingLastPathComponent
-        return AdminRule.administrator(
-            "/usr/bin/install -d -m 0755 -o root -g wheel '\(folder)' && "
-                + "/usr/bin/install -m 0755 -o root -g wheel '\(helper.path)' '\(helperPath)' && "
-                + "/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
+/// Keeping agents working, set up once with your admin password: the lid's rule
+/// (sleep off while they work) and the lock message's helper and rule, together.
+enum KeepWorking {
+    nonisolated static var isSetUp: Bool {
+        FileManager.default.fileExists(atPath: LidKeeper.rulePath) && LockMessage.installed
     }
 
-    /// Takes the helper and its rule away again (macOS asks for an admin password).
+    /// Checked with visudo, then put in place, the helper root's in a folder only
+    /// root can write. macOS asks for an admin password. Nil when it worked, else why not.
+    nonisolated static func setUp(user: String = NSUserName()) -> String? {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-setup-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let lidRule = scratch.appendingPathComponent("sleep"), helper = scratch.appendingPathComponent("helper"),
+            lockRule = scratch.appendingPathComponent("lock")
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try LidKeeper.rule(user: user).write(to: lidRule, atomically: true, encoding: .utf8)
+            try LockMessage.script.write(to: helper, atomically: true, encoding: .utf8)
+            try LockMessage.rule(user: user).write(to: lockRule, atomically: true, encoding: .utf8)
+        } catch {
+            return "It couldn't be written: \(error.localizedDescription)"
+        }
+        guard AdminRule.check(lidRule.path), AdminRule.check(lockRule.path) else {
+            return "The rules didn't pass visudo's check, so nothing was set up."
+        }
+        let folder = (LockMessage.helperPath as NSString).deletingLastPathComponent
+        return AdminRule.administrator(
+            "/usr/bin/install -m 0440 -o root -g wheel '\(lidRule.path)' '\(LidKeeper.rulePath)' && "
+                + "/usr/bin/install -d -m 0755 -o root -g wheel '\(folder)' && "
+                + "/usr/bin/install -m 0755 -o root -g wheel '\(helper.path)' '\(LockMessage.helperPath)' && "
+                + "/usr/bin/install -m 0440 -o root -g wheel '\(lockRule.path)' '\(LockMessage.rulePath)'")
+    }
+
+    /// Takes them away again (macOS asks for an admin password). Sleep back on and
+    /// your lock screen message back first, while the rules still allow it.
     nonisolated static func remove() -> String? {
-        AdminRule.administrator("/bin/rm -f '\(rulePath)' '\(helperPath)'")
+        _ = LidKeeper.pmset(false)
+        return AdminRule.administrator("/bin/rm -f '\(LidKeeper.rulePath)' '\(LockMessage.rulePath)' '\(LockMessage.helperPath)'")
     }
 }
 

@@ -257,7 +257,7 @@ final class AppModel: ObservableObject {
         // A notification on the lock screen, unless they're under your name there.
         lockScreen.enabled = { [weak self] in
             guard let self else { return false }
-            return self.settings.lockScreenStatus && !self.lockMessage.isSetUp()
+            return self.settings.keepAwake && !self.lockMessage.isSetUp()
         }
         lockScreen.tag = { [weak self] in self?.awakeLine(for: self?.working.count ?? 0) }
         lockScreen.start()
@@ -811,15 +811,15 @@ final class AppModel: ObservableObject {
 
     /// Keeps the Mac awake (with the lid closed too), and the lock screen's list, as the settings say.
     func applyWorking() {
-        awake.update(working: working, enabled: settings.keepAwake, display: settings.keepDisplayAwake)
-        lid.update(working: working, enabled: settings.keepAwake && settings.keepAwakeLidClosed)
+        awake.update(working: working, enabled: settings.keepAwake, display: false)
+        lid.update(working: working, enabled: settings.keepAwake)
         if keepingAwake != awake.isHolding {
             keepingAwake = awake.isHolding
         }
         if keepingAwakeLidClosed != lid.holding {
             keepingAwakeLidClosed = lid.holding
         }
-        lockMessage.show(settings.lockScreenStatus ? LockMessage.text(working, awake: awakeLine(for: working.count)) : nil)
+        lockMessage.show(settings.keepAwake ? LockMessage.text(working, awake: awakeLine(for: working.count)) : nil)
         if lockMessageUp != (lockMessage.shown != nil) {
             lockMessageUp = lockMessage.shown != nil
         }
@@ -831,11 +831,6 @@ final class AppModel: ObservableObject {
         guard awake.isHolding else { return nil }
         let done = count == 1 ? "Kept awake till it's done" : "Kept awake till they're done"
         return lid.holding ? "\(done), lid closed too" : done
-    }
-
-    /// Sleep back on (taking the lid rule away, or quitting).
-    func letSleep() {
-        lid.release()
     }
 
     /// Quitting: sleep back on, and your lock screen message back as it was.

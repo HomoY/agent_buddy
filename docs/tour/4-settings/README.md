@@ -14,15 +14,14 @@ Click the gear at the top of the popover.
 
 ## Keep agents working
 
-**Included:** keeping the Mac awake while agents work (with the lid closed too, if you like), the lock screen list, and who's working now.<br>
+**Included:** keeping the Mac awake while agents work, with the lid closed too and under your name on the lock screen once set up, and how many jobs each agent has at work.<br>
 **Here we show how to:** keep long jobs running when you step away.
 
 <img src="while-working.gif" width="582" alt="Keeping the Mac awake while an agent works, and who's working now">
 
-- **Keep the Mac awake while an agent is working**, here or on a server, and optionally the display too.
-- **Even with the lid closed**: macOS's sleep switched off while agents work, and back on when they're done, when Agent Buddy quits, or below 20% battery. **Set Up…** asks for your admin password once, for a rule letting Agent Buddy run just `pmset -a disablesleep 1` and `0`.
-- **Show working agents on the lock screen** under your name, as macOS's lock screen message, with whether the Mac is kept awake for them ("Kept awake till it's done, lid closed too"). A message of yours stays under it. **Set Up…** asks for your admin password once, for a helper that writes just that message; till then, a quiet notification lists them while the Mac is locked.
-- **Working now** lists the agents at work. The Mac sleeps again when they're done.
+- **Keep the Mac awake while an agent is working**, here or on a server: one tick.
+- **Set Up…** (your admin password, once) adds the lid closed, macOS's sleep off while agents work and back on when they're done, when Agent Buddy quits, or below 20% battery, and the agents under your name on the lock screen, as macOS's lock screen message ("Agent Buddy: 2 jobs running by Claude Code, 1 job by Codex"). A message of yours stays under it. **Undo…** takes it away.
+- **Under the tick**, how many jobs each agent has at work. The Mac sleeps again when they're done.
 
 ## Reminders
 

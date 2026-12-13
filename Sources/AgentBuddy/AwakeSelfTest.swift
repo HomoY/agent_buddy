@@ -209,11 +209,11 @@ enum AwakeSelfTest {
         check(written.count == before + 1 && written.last == "If found, call 555 0100" && removing.shown == nil,
               "the helper being taken away: yours back, and nothing up again meanwhile")
         let one = LockMessage.text([claude], awake: "Kept awake till it's done, lid closed too")
-        check(one == "Claude Code · head_show is working\nKept awake till it's done, lid closed too",
-              "one agent: who and where, then that the Mac's kept awake")
+        check(one == "Agent Buddy: 1 job running by Claude Code\nKept awake till it's done, lid closed too",
+              "one agent: its job, then that the Mac's kept awake")
         let five = LockMessage.text([claude, codex, claude, codex, claude], awake: nil)
-        check(five == "5 agents are working: Claude Code · head_show, Codex · site · on gpu, Claude Code · head_show and 2 more",
-              "five: the first three named, \(five ?? "none")")
+        check(five == "Agent Buddy: 3 jobs running by Claude Code, 2 jobs by Codex",
+              "five: how many jobs each agent has, \(five ?? "none")")
         check(LockMessage.text([], awake: "Kept awake") == nil, "none working: no line")
         let messageRule = LockMessage.rule(user: "someone")
         check(messageRule.contains("someone ALL=(root) NOPASSWD: /Library/PrivilegedHelperTools/agent-buddy-lock-message\n")
