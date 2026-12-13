@@ -487,6 +487,16 @@ final class Tour: NSObject, NSApplicationDelegate {
             let name = page == .newSession ? "new-session" : page.rawValue
             ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: page == .tokens ? 1180 : 760), to: folder.appendingPathComponent("\(name).png"))
         }
+        // Sessions and projects, opened down to a job: the biggest project, its biggest session, that session's newest job.
+        let jobs = model.jobUsage.jobs(.week, now: Date())
+        if let project = JobStatistics.projects(jobs).first, let session = project.sessions.first, let job = session.jobs.first {
+            let breakdown = TokenBreakdown(jobs: jobs, loading: false, byProject: true,
+                                           open: ["project:\(project.id)", "session:\(session.id)", "job:\(job.id)"])
+                .environmentObject(model)
+                .padding(24)
+                .background(Theme.page)
+            ProjectsSelfTest.picture(breakdown, size: NSSize(width: 860, height: 700), to: folder.appendingPathComponent("tokens-sessions.png"))
+        }
         // Backing up chosen projects and chats: two of the shop's chats ticked.
         state.page = .backup
         backup.projects = projects.model

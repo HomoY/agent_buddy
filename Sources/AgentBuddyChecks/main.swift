@@ -1521,6 +1521,7 @@ if arguments.first == "--stats" {
     checkLogImport()
     checkRemoteLookup()
     checkJobTokens()
+    checkTokenGroups()
     checkWorking()
     checkRemoteHistory()
     checkPromptSender()

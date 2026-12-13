@@ -611,6 +611,39 @@ func jobParity(_ paths: [String]) {
     print(mismatches == 0 ? "All sessions agree." : "\(mismatches) sessions differ.")
 }
 
+/// The period's jobs by session and by project, each with its tokens.
+func checkTokenGroups() {
+    print("Tokens by session and project")
+    let base = Date(timeIntervalSince1970: 1_793_000_000)
+    func job(_ id: String, _ window: String, project: String?, source: String? = nil, title: String? = nil, at seconds: Double,
+             _ usage: [(String, Int)]) -> JobTokens {
+        JobTokens(id: "\(window)#\(id)", windowKey: window, turnID: id, agent: window.hasPrefix("codex") ? .codex : .claude, source: source,
+                  title: title, project: project, prompt: "Prompt \(id)", at: base.addingTimeInterval(seconds), outcome: nil,
+                  usage: usage.map { ModelTokens(model: $0.0, counts: TokenCounts(input: $0.1)) })
+    }
+    let jobs = [
+        job("1", "claude|a", project: "shop", title: "Fix the cart", at: 10, [("fable", 100), ("haiku", 5)]),
+        job("2", "claude|a", project: "shop", title: "Fix the cart", at: 30, [("fable", 50)]),
+        job("3", "claude|b", project: "shop", at: 20, [("fable", 400)]),
+        job("4", "codex|c", project: "site", source: "gpu", at: 40, [("gpt", 70)]),
+        job("5", "claude|d", project: nil, at: 5, [("fable", 1)]),
+        job("6", "codex|e", project: "shop", source: "gpu", at: 50, [("gpt", 9)]),
+    ]
+    let sessions = JobStatistics.sessions(jobs)
+    check(sessions.map(\.windowKey) == ["claude|b", "claude|a", "codex|c", "codex|e", "claude|d"], "sessions, the most tokens first: \(sessions.map(\.windowKey))")
+    let cart = sessions[1]
+    check(cart.jobs.map(\.turnID) == ["2", "1"] && cart.tokens.total == 155 && cart.name == "Fix the cart",
+          "a session's jobs, newest first, its tokens together, and its name")
+    check(cart.usage.map(\.model) == ["fable", "haiku"] && cart.usage.first?.counts.input == 150, "each model's tokens across its jobs")
+    check(sessions[0].name == "Prompt 3", "a session without a name: its first prompt")
+    let projects = JobStatistics.projects(jobs)
+    check(projects.map(\.id) == ["shop|", "site|gpu", "shop|gpu", "Elsewhere|"], "projects, the most tokens first, a server's apart: \(projects.map(\.id))")
+    check(projects[0].sessions.map(\.windowKey) == ["claude|b", "claude|a"] && projects[0].tokens.total == 555 && projects[0].jobCount == 3,
+          "a project's sessions, the most first, and its tokens and jobs together")
+    let all = projects.reduce(0) { $0 + $1.tokens.total }
+    check(all == jobs.reduce(0) { $0 + $1.tokens.total }, "every token counted once, by project as by job")
+}
+
 func checkJobTokens() {
     print("Tokens by job")
     let base = Date(timeIntervalSince1970: 1_793_000_000)

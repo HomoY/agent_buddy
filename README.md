@@ -231,7 +231,7 @@ For a job on a server, Agent Buddy fetches the history over SSH, as it does for 
 
 ## Token statistics
 
-Click the chart button at the top of the popover to see how many tokens your agents used. Choose **Today**, **7 days** or **30 days**. Agent Buddy's window has the whole of it (**Token Usage**, or ⧉ beside the chart button): the period's totals as tiles, a taller chart with its legend, tokens by agent, by project and by where they were used, the biggest jobs (click one for its prompt), and every model's input, output and cache tokens as a table.
+Click the chart button at the top of the popover to see how many tokens your agents used. Choose **Today**, **7 days** or **30 days**. Agent Buddy's window has the whole of it (**Token Usage**, or ⧉ beside the chart button): the period's totals as tiles, a taller chart with its legend, tokens by agent and by where they were used, the biggest jobs (click one for its prompt), each session and project opened down to each job, and every model's input, output and cache tokens as a table.
 
 - **Total:** the period's total, with an average per day for 7 and 30 days.
 - **Agents:** each agent's tokens and share.
@@ -239,7 +239,7 @@ Click the chart button at the top of the popover to see how many tokens your age
 - **Kinds:** input, output, cache writes and cache reads. Cache reads are usually most of it: the agents re-reading earlier context.
 - **Models:** the models that used the most.
 
-**Biggest jobs**, on the window's Token Usage page, lists the period's jobs that used the most tokens: the prompt, where and when it ran, and its tokens. Click one for its prompt in its window. A job is one prompt and the agent's work on it. Claude Code's and Codex's sub-agents count in the job that started them. The numbers are counted the same way as the totals, and they match them exactly. Copilot reports tokens per session, not per job, so its rows are whole sessions. Jobs on your servers are read over SSH, at most every 10 minutes while the page is open.
+**Biggest jobs**, on the window's Token Usage page, lists the period's jobs that used the most tokens: the prompt, where and when it ran, and its tokens. Click one for its prompt in its window. **Sessions and projects**, below it, lists the period's tokens **by session** or **by project** (each folder, here or on a server): open a project for its sessions, a session for each model's tokens and its jobs, and a job for each model's tokens and a link to its prompt. A job is one prompt and the agent's work on it. Claude Code's and Codex's sub-agents count in the job that started them. The numbers are counted the same way as the totals, and they match them exactly. Copilot reports tokens per session, not per job, so its rows are whole sessions. Jobs on your servers are read over SSH, at most every 10 minutes while the page is open.
 
 The counts come from the session logs on your Mac:
 

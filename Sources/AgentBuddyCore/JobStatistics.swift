@@ -23,6 +23,56 @@ public struct JobTokens: Identifiable, Equatable, Sendable {
 
     public var tokens: TokenCounts { usage.reduce(TokenCounts()) { $0 + $1.counts } }
     public var wholeSession: Bool { turnID == nil }
+
+    public init(
+        id: String, windowKey: String, turnID: String?, agent: Agent, source: String?, title: String?, project: String?,
+        prompt: String, at: Date, outcome: PromptTurn.Outcome?, usage: [ModelTokens]
+    ) {
+        self.id = id
+        self.windowKey = windowKey
+        self.turnID = turnID
+        self.agent = agent
+        self.source = source
+        self.title = title
+        self.project = project
+        self.prompt = prompt
+        self.at = at
+        self.outcome = outcome
+        self.usage = usage
+    }
+}
+
+/// A session's jobs of the period, and their tokens together.
+public struct SessionTokens: Identifiable, Equatable, Sendable {
+    public var windowKey: String
+    public var agent: Agent
+    public var source: String?
+    public var title: String?
+    public var project: String?
+    /// Newest first.
+    public var jobs: [JobTokens]
+    public var tokens: TokenCounts
+    /// Each model's tokens across its jobs, the most used first.
+    public var usage: [ModelTokens]
+
+    public var id: String { windowKey }
+    /// When its newest job ended.
+    public var last: Date { jobs.first?.at ?? .distantPast }
+    /// The window's name, else its first prompt of the period.
+    public var name: String { title ?? jobs.last?.prompt ?? "A session" }
+}
+
+/// A project's sessions of the period (a folder, here or on a server), and their tokens together.
+public struct ProjectTokens: Identifiable, Equatable, Sendable {
+    /// The folder's name; "Elsewhere" for jobs run outside one.
+    public var name: String
+    public var source: String?
+    /// The most tokens first.
+    public var sessions: [SessionTokens]
+    public var tokens: TokenCounts
+
+    public var id: String { "\(name)|\(source ?? "")" }
+    public var jobCount: Int { sessions.reduce(0) { $0 + $1.jobs.count } }
 }
 
 /// A session's history, for the job list.
@@ -66,6 +116,48 @@ public enum JobStatistics {
             }
         }
         return jobs.sorted { ($0.at, $0.id) > ($1.at, $1.id) }
+    }
+
+    /// The period's jobs by session, the most tokens first.
+    public static func sessions(_ jobs: [JobTokens]) -> [SessionTokens] {
+        var order: [String] = []
+        var byKey: [String: [JobTokens]] = [:]
+        for job in jobs {
+            if byKey[job.windowKey] == nil {
+                order.append(job.windowKey)
+            }
+            byKey[job.windowKey, default: []].append(job)
+        }
+        return order.compactMap { key -> SessionTokens? in
+            guard let its = byKey[key]?.sorted(by: { ($0.at, $0.id) > ($1.at, $1.id) }), let first = its.first else { return nil }
+            return SessionTokens(
+                windowKey: key, agent: first.agent, source: first.source, title: its.lazy.compactMap(\.title).first,
+                project: first.project, jobs: its, tokens: its.reduce(TokenCounts()) { $0 + $1.tokens }, usage: usage(its))
+        }
+        .sorted { ($0.tokens.total, $0.last) > ($1.tokens.total, $1.last) }
+    }
+
+    /// The period's sessions by project, here or on a server, the most tokens first.
+    public static func projects(_ jobs: [JobTokens]) -> [ProjectTokens] {
+        var byProject: [String: ProjectTokens] = [:]
+        for session in sessions(jobs) {
+            let name = session.project ?? "Elsewhere"
+            let key = "\(name)|\(session.source ?? "")"
+            byProject[key, default: ProjectTokens(name: name, source: session.source, sessions: [], tokens: TokenCounts())].sessions.append(session)
+            byProject[key]?.tokens += session.tokens
+        }
+        return byProject.values.sorted { ($0.tokens.total, $1.id) > ($1.tokens.total, $0.id) }
+    }
+
+    /// Each model's tokens across jobs, the most used first.
+    public static func usage(_ jobs: [JobTokens]) -> [ModelTokens] {
+        var byModel: [String: TokenCounts] = [:]
+        for job in jobs {
+            for usage in job.usage {
+                byModel[usage.model, default: TokenCounts()] += usage.counts
+            }
+        }
+        return ModelTokens.list(byModel)
     }
 
     static func firstLine(_ text: String) -> String {

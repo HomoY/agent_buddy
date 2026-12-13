@@ -44,6 +44,10 @@ enum HubSelfTest {
         let jobs = model.jobUsage.jobs(.week, now: Date())
         check(week.total.total > 0 && !jobs.isEmpty && Set(jobs.compactMap(\.project)).count > 1,
               "the samples have a week of tokens, and jobs in more than one project")
+        let projectsOfWeek = JobStatistics.projects(jobs)
+        check(projectsOfWeek.reduce(0) { $0 + $1.tokens.total } == jobs.reduce(0) { $0 + $1.tokens.total }
+              && projectsOfWeek.allSatisfy { !$0.sessions.isEmpty },
+              "sessions and projects: every job's tokens in one, each project with its sessions")
         check(TokenUsagePage.share(1, of: 300) == "<1%" && TokenUsagePage.share(150, of: 300) == "50%" && TokenUsagePage.share(0, of: 0) == "0%",
               "shares: <1%, 50%, nothing of nothing")
 
@@ -114,6 +118,18 @@ enum HubSelfTest {
                         .environmentObject(settings)
                         .defaultAppStorage(defaults)
                     ProjectsSelfTest.picture(view, size: NSSize(width: 1120, height: 1640), to: folder.appendingPathComponent("hub-tokens-whole.png"))
+                    // Sessions and projects, opened down to a job: the biggest project, its biggest session, that session's newest job.
+                    if let project = JobStatistics.projects(jobs).first, let session = project.sessions.first, let job = session.jobs.first {
+                        let open: Set<String> = ["project:\(project.id)", "session:\(session.id)", "job:\(job.id)"]
+                        for byProject in [false, true] {
+                            let breakdown = TokenBreakdown(jobs: jobs, loading: false, byProject: byProject, open: open)
+                                .environmentObject(model)
+                                .padding(20)
+                                .background(Theme.page)
+                            ProjectsSelfTest.picture(breakdown, size: NSSize(width: 820, height: 900),
+                                                     to: folder.appendingPathComponent("hub-tokens-\(byProject ? "projects" : "sessions").png"))
+                        }
+                    }
                 }
             }
         }

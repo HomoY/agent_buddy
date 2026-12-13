@@ -4,18 +4,24 @@ import SwiftUI
 
 /// Agent Buddy's window › Token Usage: the popover's statistics, whole. The
 /// period's totals as tiles; the chart, its legend and what a column holds;
-/// where the tokens went (by agent, by project, where they were used); the
-/// biggest jobs; and every model's tokens as a table.
+/// where the tokens went (by agent, where they were used); the biggest jobs;
+/// each session and project, opened down to each job; and every model's tokens
+/// as a table.
 struct TokenUsagePage: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @State private var period: StatsPeriod
     @State private var hovered: Int?
+    /// Sessions and projects, as pictures open them.
+    private let byProject: Bool
+    private let open: Set<String>
 
     /// Starts on the last 7 days; pictures can start elsewhere.
-    init(period: StatsPeriod = .week, hovered: Int? = nil) {
+    init(period: StatsPeriod = .week, hovered: Int? = nil, byProject: Bool = false, open: Set<String> = []) {
         _period = State(initialValue: period)
         _hovered = State(initialValue: hovered)
+        self.byProject = byProject
+        self.open = open
     }
 
     var body: some View {
@@ -62,12 +68,12 @@ struct TokenUsagePage: View {
             chart(summary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
                 agents(summary)
-                projects(jobs)
                 if summary.bySource.count > 1 || !settings.remoteHosts.isEmpty {
                     places(summary)
                 }
                 biggest(jobs)
             }
+            TokenBreakdown(jobs: jobs, loading: model.jobUsage.loading, byProject: byProject, open: open)
             models(summary)
         }
         .padding(.horizontal, 28)
@@ -191,30 +197,6 @@ struct TokenUsagePage: View {
             ForEach(rows, id: \.0) { agent, value in
                 ShareRow(name: agent.clientName, value: value, total: total, color: agent.chartColor) {
                     RoundedRectangle(cornerRadius: 2).fill(agent.chartColor).frame(width: 10, height: 10)
-                }
-            }
-        }
-    }
-
-    private func projects(_ jobs: [JobTokens]) -> some View {
-        var byProject: [String: Int] = [:]
-        for job in jobs {
-            byProject[job.project ?? "Elsewhere", default: 0] += job.tokens.total
-        }
-        let sorted = byProject.sorted { $0.value > $1.value }
-        let total = sorted.reduce(0) { $0 + $1.value }
-        var rows = Array(sorted.prefix(7))
-        if sorted.count > 7 {
-            rows.append(("\(sorted.count - 7) more", sorted.dropFirst(7).reduce(0) { $0 + $1.value }))
-        }
-        let empty = model.jobUsage.loading && jobs.isEmpty ? "Reading the jobs\u{2026}" : jobs.isEmpty ? "No jobs in this period." : nil
-        return section("By project", note: "From the jobs of the period, by the folder they ran in.", empty: empty) {
-            ForEach(rows, id: \.0) { name, value in
-                ShareRow(name: name, value: value, total: total, color: Theme.accent.opacity(0.7)) {
-                    Image(systemName: "folder")
-                        .uiFont(10.5)
-                        .foregroundStyle(Theme.text3)
-                        .frame(width: 12)
                 }
             }
         }
