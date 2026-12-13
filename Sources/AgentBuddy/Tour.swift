@@ -395,7 +395,7 @@ final class Tour: NSObject, NSApplicationDelegate {
         access = (true, nil)
         VSCodeExtensionRow.preview = Self.sampleEditors
         if var shot = await shot(SettingsPage(tab: .general, suggestedServers: [], done: {}).frame(width: 350),
-                                 mark: ["Agent windows show what I select elsewhere", "Install Agent Buddy's Extension"],
+                                 mark: ["Agent windows show what I select elsewhere", "Install Extension for Cursor"],
                                  title: "Settings › General › Selections",
                                  detail: "Turn selections on or off; install Agent Buddy's extension in VS Code and its kin, or use VS Code's screen reader mode instead.") {
             shot.over = true

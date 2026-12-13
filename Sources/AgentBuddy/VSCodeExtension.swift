@@ -68,24 +68,27 @@ struct VSCodeExtensionRow: View {
     @State private var installing: String?
     @State private var problem: String?
 
+    /// Why VS Code needs it, shown when pointed at.
+    static let why = "VS Code (and Cursor, Windsurf, VSCodium) keeps what you select to itself: other apps can't see it, unless its screen reader mode is on. "
+        + "This small extension of Agent Buddy's tells Agent Buddy, on this Mac, what you select there (in a window on a server too), "
+        + "only while an agent window is open, so it shows by the message box and goes with your next prompt. "
+        + "No Accessibility, no screen reader mode, no sounds; nothing leaves the Mac."
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if editors.isEmpty {
-                Text("VS Code: not on this Mac")
+                Text("VS Code isn't on this Mac")
                     .foregroundStyle(.secondary)
             }
             ForEach(editors) { editor in
-                HStack(spacing: 6) {
-                    if editor.installed {
-                        Label("\(editor.name): Agent Buddy's extension is installed", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    } else {
-                        Text("\(editor.name): ")
-                        Button(installing == editor.id ? "Installing\u{2026}" : "Install Agent Buddy's Extension") {
-                            install(editor)
-                        }
-                        .disabled(installing != nil)
+                if editor.installed {
+                    Label("Extension installed for \(editor.name)", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Button(installing == editor.id ? "Installing\u{2026}" : "Install Extension for \(editor.name)") {
+                        install(editor)
                     }
+                    .disabled(installing != nil)
                 }
             }
             if let problem {
@@ -95,7 +98,7 @@ struct VSCodeExtensionRow: View {
             }
         }
         .uiFont(11.5)
-        .help("A small extension of Agent Buddy's own, for VS Code and its kin: it tells Agent Buddy, on this Mac, what you select (also in a window on a server), only while an agent window is open. No screen reader mode, no sounds, no Accessibility needed. Nothing leaves the Mac.")
+        .help(Self.why)
         .onAppear(perform: look)
     }
 

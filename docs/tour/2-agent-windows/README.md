@@ -64,7 +64,7 @@ What you select in another app shows above the box, and goes with your next prom
 
 - **Zed** needs no permission. Agent Buddy reads the selection from Zed's own database.
 - **Other apps** need Accessibility. Click *For other apps too, allow Accessibility…* under the box, then switch Agent Buddy on under **System Settings › Privacy & Security › Accessibility**.
-- **VS Code** (and Cursor, Windsurf, VSCodium) keeps what's selected to itself. Agent Buddy's small extension tells it: click *Install Agent Buddy's extension* under the box, or **Install Agent Buddy's Extension** under **Settings › General › Selections**. It needs no Accessibility, no screen reader mode, and works in windows on a server too. It writes only while an agent window is open, to a file only you can read, which Agent Buddy clears when the last one closes.
+- **VS Code** (and Cursor, Windsurf, VSCodium) keeps what's selected to itself. Agent Buddy's small extension tells it: click *Install Agent Buddy's extension* under the box, or **Install Extension for VS Code** under **Settings › General › Selections**. It needs no Accessibility, no screen reader mode, and works in windows on a server too. It writes only while an agent window is open, to a file only you can read, which Agent Buddy clears when the last one closes.
 - Without the extension, VS Code shares what's selected only in its screen reader mode, which plays sounds:
   1. Allow Accessibility as above.
   2. Click *use its screen reader mode…* under the box (or tick **…or use VS Code's screen reader mode** under **Settings › General › Selections**).
