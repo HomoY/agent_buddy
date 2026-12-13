@@ -438,6 +438,9 @@ struct ProjectPage: View {
     @State private var editingFile: Projects.File?
     @State private var editingDetails = false
     @State private var forgetting: Projects.File?
+    /// On a server: reading its files there, or why they couldn't be.
+    @State private var reading = false
+    @State private var readProblem: String?
 
     private static let firstSessions = 12
 
@@ -495,16 +498,16 @@ struct ProjectPage: View {
             }
         }
         .alert("Forget \(forgetting?.name ?? "this memory")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })) {
-            Button("Move to Trash", role: .destructive) {
+            Button(forgetting?.host == nil ? "Move to Trash" : "Forget", role: .destructive) {
                 if let file = forgetting {
-                    try? FileManager.default.trashItem(at: URL(fileURLWithPath: file.path), resultingItemURL: nil)
-                    readFiles()
+                    forget(file)
                 }
                 forgetting = nil
             }
             Button("Cancel", role: .cancel) { forgetting = nil }
         } message: {
-            Text("Claude Code won't read it back in this folder's sessions. It goes to the Trash, so you can put it back.")
+            Text(forgetting?.host.map { "Claude Code won't read it back in this folder's sessions. On \($0), it moves to memory-forgotten beside it, so you can put it back." }
+                 ?? "Claude Code won't read it back in this folder's sessions. It goes to the Trash, so you can put it back.")
         }
     }
 
@@ -680,11 +683,25 @@ struct ProjectPage: View {
                 .uiFont(11)
                 .foregroundStyle(Theme.text3)
                 .fixedSize(horizontal: false, vertical: true)
-            if project.host != nil {
-                Text("On \(project.host ?? "the server"): these are read on this Mac only, for now.")
-                    .uiFont(11.5)
-                    .foregroundStyle(Theme.text3)
-                    .padding(.vertical, 4)
+            if let host = project.host, let readProblem {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(readProblem)
+                        .uiFont(11.5)
+                        .foregroundStyle(Theme.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Try Again") { readFiles() }
+                        .buttonStyle(QuietButton(small: true))
+                        .help("Read them on \(host) again")
+                }
+                .padding(.vertical, 4)
+            } else if let host = project.host, reading, files.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading them on \(host)\u{2026}")
+                        .uiFont(11.5)
+                        .foregroundStyle(Theme.text3)
+                }
+                .padding(.vertical, 4)
             } else if files.isEmpty, let empty {
                 Text(empty)
                     .uiFont(11.5)
@@ -696,7 +713,7 @@ struct ProjectPage: View {
                         ProjectFileRow(file: file, now: model.now) { editingFile = file }
                             .contextMenu {
                                 Button(file.exists ? "Edit" : "Make It") { editingFile = file }
-                                if file.exists {
+                                if file.exists, file.host == nil {
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)]) }
                                 }
                                 if forget, file.exists {
@@ -714,9 +731,47 @@ struct ProjectPage: View {
     }
 
     private func readFiles() {
-        guard project.host == nil else { return }
-        instructions = Projects.instructions(in: project.folder)
-        memory = Projects.memory(of: project.folder, sessions: project.sessions)
+        guard let host = project.host else {
+            instructions = Projects.instructions(in: project.folder)
+            memory = Projects.memory(of: project.folder, sessions: project.sessions)
+            return
+        }
+        // On a server: over SSH, its Claude Code memory beside a log of its there, if one's known.
+        reading = true
+        readProblem = nil
+        let folder = project.folder
+        let log = project.sessions.first { $0.agent == .claude && $0.host == host }?.path
+        Task.detached(priority: .userInitiated) {
+            let result = RemoteProjectFiles.list(host: host, folder: folder, claudeLog: log)
+            await MainActor.run {
+                reading = false
+                switch result {
+                case .success(let files):
+                    instructions = files.instructions
+                    memory = files.memory
+                case .failure(let problem):
+                    readProblem = problem.message
+                }
+            }
+        }
+    }
+
+    private func forget(_ file: Projects.File) {
+        guard let host = file.host else {
+            try? FileManager.default.trashItem(at: URL(fileURLWithPath: file.path), resultingItemURL: nil)
+            readFiles()
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let result = RemoteProjectFiles.forget(host: host, path: file.path)
+            await MainActor.run {
+                if case .failure(let problem) = result {
+                    readProblem = problem.message
+                } else {
+                    readFiles()
+                }
+            }
+        }
     }
 }
 
@@ -862,13 +917,16 @@ struct ProjectFileEditor: View {
     @State private var original = ""
     @State private var readAt: Date?
     @State private var problem: String?
+    /// On a server: its time there as read (nil, not made then), and whether it's being read or saved.
+    @State private var remoteModified: Double?
+    @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.name)
                     .uiFont(15, weight: .bold)
-                Text(ProjectsView.shortened(file.path))
+                Text(file.host.map { "\($0): \(file.path)" } ?? ProjectsView.shortened(file.path))
                     .uiFont(10.5, design: .monospaced)
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
@@ -895,10 +953,13 @@ struct ProjectFileEditor: View {
                 Button("Cancel") { dismiss() }
                     .buttonStyle(QuietButton())
                     .keyboardShortcut(.cancelAction)
+                if busy {
+                    ProgressView().controlSize(.small)
+                }
                 Button("Save", action: save)
                     .buttonStyle(PrimaryButton())
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(text == original && file.exists)
+                    .disabled((text == original && file.exists) || busy)
             }
         }
         .padding(18)
@@ -908,6 +969,25 @@ struct ProjectFileEditor: View {
     }
 
     private func load() {
+        if let host = file.host {
+            busy = true
+            let path = file.path
+            Task.detached(priority: .userInitiated) {
+                let result = RemoteProjectFiles.read(host: host, path: path)
+                await MainActor.run {
+                    busy = false
+                    switch result {
+                    case .success(let read):
+                        original = read.text ?? ""
+                        text = original
+                        remoteModified = read.modified
+                    case .failure(let failure):
+                        problem = "Couldn't read it: \(failure.message)"
+                    }
+                }
+            }
+            return
+        }
         let url = URL(fileURLWithPath: file.path)
         original = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         text = original
@@ -915,6 +995,28 @@ struct ProjectFileEditor: View {
     }
 
     private func save() {
+        if let host = file.host {
+            // Changed there since it was opened: a second Save puts yours over it.
+            let force = problem?.hasPrefix("It changed") == true
+            busy = true
+            let (path, text, expected) = (file.path, text, remoteModified)
+            Task.detached(priority: .userInitiated) {
+                let result = RemoteProjectFiles.write(host: host, path: path, text: text, expected: expected, force: force)
+                await MainActor.run {
+                    busy = false
+                    switch result {
+                    case .success(.saved):
+                        done()
+                        dismiss()
+                    case .success(.changed):
+                        problem = "It changed on \(host) since you opened it (an agent may have written it). Save again to put yours over it, or Cancel to keep that."
+                    case .failure(let failure):
+                        problem = "Couldn't save it: \(failure.message)"
+                    }
+                }
+            }
+            return
+        }
         let url = URL(fileURLWithPath: file.path)
         let now = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         // Changed on disk since it was opened (an agent may have written it): not over it unseen.
