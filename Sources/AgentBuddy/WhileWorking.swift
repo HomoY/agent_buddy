@@ -1,5 +1,6 @@
 import AppKit
 import AgentBuddyCore
+import IOKit.ps
 import UserNotifications
 
 /// Keeps the Mac from sleeping while an agent is working, as Codex's "Prevent
@@ -38,6 +39,151 @@ final class AwakeKeeper {
     }
 }
 
+/// Keeps agents working with the lid closed, which keeping the Mac awake can't:
+/// macOS's sleep switched off (`pmset disablesleep`) while an agent works, and
+/// on again as soon as none is, when Agent Buddy quits, or below 20% battery on
+/// battery. If a copy quit without switching it on again, the next one does at
+/// launch. `pmset` needs root: a rule set up once with your admin password lets
+/// Agent Buddy run just those two commands.
+@MainActor
+final class LidKeeper {
+    nonisolated static let rulePath = "/etc/sudoers.d/agent-buddy-sleep"
+    static let holdingKey = "lid.holding"
+    /// Below this, on battery, sleep comes back on: the Mac shouldn't run itself flat.
+    static let lowBattery = 20
+
+    private(set) var holding = false
+    /// Runs `pmset -a disablesleep 1` (true) or `0`; whether it did (replaced in the self-test).
+    var run: (_ disable: Bool) -> Bool = LidKeeper.pmset
+    /// The battery, in percent, and whether the Mac's on its adapter; nil without a battery.
+    var power: () -> (percent: Int, onAdapter: Bool)? = LidKeeper.powerSource
+    var isSetUp: () -> Bool = { FileManager.default.fileExists(atPath: LidKeeper.rulePath) }
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// At launch: sleep back on, if a copy that quit unexpectedly left it off.
+    func recover() {
+        guard defaults.bool(forKey: Self.holdingKey) else { return }
+        Diagnostics.log("lid: switching sleep back on, left off by the last run")
+        if run(false) {
+            defaults.set(false, forKey: Self.holdingKey)
+        }
+    }
+
+    /// Why sleep stays on though it's wanted off, if it does: low on battery.
+    var lowOnBattery: Bool {
+        guard let power = power() else { return false }
+        return !power.onAdapter && power.percent < Self.lowBattery
+    }
+
+    func update(working: [WorkingSession], enabled: Bool) {
+        let wanted = enabled && !working.isEmpty && !lowOnBattery && isSetUp()
+        if wanted != holding {
+            set(wanted)
+        }
+    }
+
+    func release() {
+        if holding {
+            set(false)
+        }
+    }
+
+    private func set(_ disable: Bool) {
+        guard run(disable) else {
+            Diagnostics.log("lid: pmset didn't switch sleep \(disable ? "off" : "on")")
+            return
+        }
+        holding = disable
+        defaults.set(disable, forKey: Self.holdingKey)
+        Diagnostics.log(disable ? "lid: sleep off, agents keep working with the lid closed" : "lid: sleep back on")
+    }
+
+    /// `sudo -n pmset -a disablesleep 1|0`, as the rule allows: never asks for a password.
+    nonisolated static func pmset(_ disable: Bool) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        process.arguments = ["-n", "/usr/bin/pmset", "-a", "disablesleep", disable ? "1" : "0"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    nonisolated static func powerSource() -> (percent: Int, onAdapter: Bool)? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+        else { return nil }
+        for source in sources {
+            guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+                  let current = description[kIOPSCurrentCapacityKey] as? Int,
+                  let maximum = description[kIOPSMaxCapacityKey] as? Int, maximum > 0
+            else { continue }
+            let state = description[kIOPSPowerSourceStateKey] as? String
+            return (current * 100 / maximum, state == kIOPSACPowerValue)
+        }
+        return nil
+    }
+
+    /// The rule: just those two commands, for this user, without a password.
+    nonisolated static func rule(user: String) -> String {
+        "# Agent Buddy: switch sleep off while agents work with the lid closed, and on again.\n"
+            + "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0\n"
+    }
+
+    /// Sets the rule up: checked with visudo, then put in place. macOS asks for an
+    /// admin password. Nil when it worked, else why not.
+    nonisolated static func setUp(user: String = NSUserName()) -> String? {
+        let draft = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-sleep-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: draft) }
+        do {
+            try rule(user: user).write(to: draft, atomically: true, encoding: .utf8)
+        } catch {
+            return "The rule couldn't be written: \(error.localizedDescription)"
+        }
+        guard check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
+        return administrator("/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
+    }
+
+    /// Takes the rule away again (macOS asks for an admin password), sleep on first.
+    nonisolated static func remove() -> String? {
+        _ = pmset(false)
+        return administrator("/bin/rm -f '\(rulePath)'")
+    }
+
+    /// Whether visudo finds a rule file well formed.
+    nonisolated static func check(_ path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/visudo")
+        process.arguments = ["-c", "-f", path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    /// A shell command as root, macOS asking for an admin password. Nil when it worked.
+    nonisolated static func administrator(_ command: String) -> String? {
+        let script = "do shell script \"\(command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "osascript couldn't start." }
+        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        return said.contains("-128") ? "Cancelled." : "It wasn't set up: \(said.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+}
+
 /// While the Mac is locked, a notification lists the agents at work, so the
 /// lock screen shows them. It changes as agents start and stop, and goes when
 /// the Mac is unlocked.
@@ -52,6 +198,8 @@ final class LockScreenStatus {
     private var shown: [String] = []
     private var observers: [NSObjectProtocol] = []
     var enabled: () -> Bool = { true }
+    /// A line above the agents, as the Mac is kept awake for them ("…lid closed too"); nil, none.
+    var tag: () -> String? = { nil }
 
     init(notifier: Notifier) {
         post = { [weak notifier] id, title, body in
@@ -99,7 +247,7 @@ final class LockScreenStatus {
             // The same agents still at work: leave it as it is, rather than alert again.
             guard ids != shown else { return }
             shown = ids
-            post(Self.id, Self.title(working), Self.body(working, now: Date()))
+            post(Self.id, Self.title(working), [tag(), Self.body(working, now: Date())].compactMap { $0 }.joined(separator: "\n"))
         } else if !shown.isEmpty {
             shown = []
             remove([Self.id])

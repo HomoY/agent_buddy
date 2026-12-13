@@ -129,12 +129,14 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    // MARK: While agents work
+    // MARK: Keep agents working
 
     /// Like Codex's "Prevent sleep while running", for every agent watched.
     @Published var keepAwake: Bool { didSet { defaults.set(keepAwake, forKey: "awake.enabled") } }
     /// The display too, so the lock screen stays readable.
     @Published var keepDisplayAwake: Bool { didSet { defaults.set(keepDisplayAwake, forKey: "awake.display") } }
+    /// …even with the lid closed: macOS's sleep off while they work (needs its rule set up once).
+    @Published var keepAwakeLidClosed: Bool { didSet { defaults.set(keepAwakeLidClosed, forKey: "awake.lidClosed") } }
     /// While the Mac is locked, a notification lists the agents at work.
     @Published var lockScreenStatus: Bool { didSet { defaults.set(lockScreenStatus, forKey: "lock.status") } }
 
@@ -159,7 +161,7 @@ final class AppSettings: ObservableObject {
             "track.claude": true, "track.codex": true, "track.copilot": true,
             "notify.jobs.claude": true, "notify.jobs.codex": true, "notify.jobs.copilot": true,
             "notify.sessionReset": true, "notify.limits": true, "notify.summaries": true, "notify.sound": true,
-            "awake.enabled": false, "awake.display": false, "lock.status": true,
+            "awake.enabled": false, "awake.display": false, "awake.lidClosed": false, "lock.status": true,
             "codex.resets": true, "notify.codexResets": false,
             "selection.context": true, "selection.editors": false,
             "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, FrostedGlass.key: true,
@@ -182,6 +184,7 @@ final class AppSettings: ObservableObject {
         remoteHosts = defaults.stringArray(forKey: "remoteHosts") ?? []
         keepAwake = defaults.bool(forKey: "awake.enabled")
         keepDisplayAwake = defaults.bool(forKey: "awake.display")
+        keepAwakeLidClosed = defaults.bool(forKey: "awake.lidClosed")
         lockScreenStatus = defaults.bool(forKey: "lock.status")
         // On whenever OpenAI is tracked: it isn't a choice of its own any more.
         codexResets = defaults.bool(forKey: "track.codex")

@@ -12,15 +12,16 @@ Click the gear at the top of the popover.
 - **General:** first, **Updates**: **Check for updates once a day** (untick it to stay on the version you have: nothing is looked for or installed, and **Check Now** looks only when you ask) and **Install them by themselves**. Then the agents to track, selections, agent windows opening their session here as they open, what happens while agents work, how often limits refresh, launch at login, and **Report a Bug**.
 - **Servers:** agents on your servers, followed over SSH with your key. Their finished jobs remind you, their windows open, Jump finds them and their tokens count. Tick a server Agent Buddy suggests (from your SSH config, Zed and VS Code), or type `user@server` and click **Add**.
 
-## While agents work
+## Keep agents working
 
-**Included:** keeping the Mac awake while agents work, the lock screen list, and who's working now.<br>
+**Included:** keeping the Mac awake while agents work (with the lid closed too, if you like), the lock screen list, and who's working now.<br>
 **Here we show how to:** keep long jobs running when you step away.
 
 <img src="while-working.gif" width="582" alt="Keeping the Mac awake while an agent works, and who's working now">
 
-- **Keep the Mac awake while an agent is working**, here or on a server, and optionally the display too. Closing the lid still sleeps the Mac.
-- **Show working agents on the lock screen** as a quiet notification while the Mac is locked.
+- **Keep the Mac awake while an agent is working**, here or on a server, and optionally the display too.
+- **Even with the lid closed**: macOS's sleep switched off while agents work, and back on when they're done, when Agent Buddy quits, or below 20% battery. **Set Up…** asks for your admin password once, for a rule letting Agent Buddy run just `pmset -a disablesleep 1` and `0`.
+- **Show working agents on the lock screen** as a quiet notification while the Mac is locked, saying when the Mac is kept awake for them ("Kept awake till they're done, lid closed too").
 - **Working now** lists the agents at work. The Mac sleeps again when they're done.
 
 ## Reminders

@@ -11,7 +11,7 @@ A super light app for managing all your LLM AI tools.
 - **Back up and migrate:** what every agent keeps on this Mac, counted: Claude Code's, Codex's and Copilot's chats, their memory and instructions, their settings, and Agent Buddy's own. One click backs it all up, or just the projects and chats you tick, into one file you choose where to keep (sign-ins and keys stay out); Migrate brings a backup in, on this Mac or a new one. Nothing is backed up by itself.
 - **Token usage statistics:** today, 7 days and 30 days, by agent, model, server and job.
 - **Remote server management:** agents you run on your servers over SSH are followed too.
-- **Stay awake:** the Mac stays awake while agents work, until they're done.
+- **Keep agents working:** the Mac stays awake while agents work, until they're done; with the lid closed too, if you like.
 
 Works with Claude Code, Codex, GitHub Copilot, DeepSeek Harness, Gemini CLI, OpenCode, Qwen Code and Cursor's agent CLI ([what each supports](#agents-it-supports)).
 
@@ -86,10 +86,10 @@ Drawn from made-up sample jobs. Each folder under [`docs/tour`](docs/tour) has i
 
 <img src="docs/tour/4-settings/general-and-servers.gif" width="582" alt="Settings › General and Settings › Servers">
 
-**Included:** keeping the Mac awake while agents work, the lock screen list, and who's working now.<br>
+**Included:** keeping the Mac awake while agents work (with the lid closed too, if you like), the lock screen list, and who's working now.<br>
 **Here we show how to:** keep long jobs running when you step away.
 
-<img src="docs/tour/4-settings/while-working.gif" width="582" alt="While agents work">
+<img src="docs/tour/4-settings/while-working.gif" width="582" alt="Keep agents working">
 
 **Included:** Settings › Reminders, and a reminder card.<br>
 **Here we show how to:** choose what reminds you, and how.
@@ -157,12 +157,13 @@ Reminders arrive as macOS notifications. If notifications are off for Agent Budd
 - **One window:** swipe it left with two fingers to remove it. You can also right-click it, or click the × that appears when you point at it.
 - **All of them:** press **Clear**, and the number disappears.
 
-## While agents work
+## Keep agents working
 
-Under **Settings › General › While agents work**:
+Under **Settings › General › Keep agents working**:
 
-- **Keep the Mac awake while an agent is working.** This works like Codex's "Prevent sleep while running", but for every agent Agent Buddy watches, on this Mac and on your servers. While one is in the middle of a job, the Mac doesn't go to sleep on its own. **Keep the display on too** also keeps the screen from dimming to sleep. Closing the lid still puts the Mac to sleep. `pmset -g assertions` shows the hold, naming the agents. Off unless you turn it on.
-- **Show working agents on the lock screen.** While the Mac is locked, a quiet notification lists the agents at work, such as "Claude Code · head_show · since 9:40 AM". It changes as agents start and finish, and goes when you unlock. It needs notifications allowed for Agent Buddy. To read it on the lock screen, choose **Show previews: Always** under **System Settings › Notifications › Agent Buddy**. A Focus, such as Work or Do Not Disturb, silences it unless Agent Buddy is one of that Focus's allowed apps (**System Settings › Focus › *the Focus* › Allowed Notifications › Apps**). `"Agent Buddy.app/Contents/MacOS/AgentBuddy" --notification-status` prints what macOS allows. On by default.
+- **Keep the Mac awake while an agent is working.** This works like Codex's "Prevent sleep while running", but for every agent Agent Buddy watches, on this Mac and on your servers. While one is in the middle of a job, the Mac doesn't go to sleep on its own. **Keep the display on too** also keeps the screen from dimming to sleep.
+- **Even with the lid closed.** Closing a MacBook's lid makes macOS sleep, whatever an app asks, so agents stop until it opens. With this ticked, Agent Buddy switches macOS's sleep off (`pmset -a disablesleep 1`) while an agent works, and back on (`0`) as soon as none is, when Agent Buddy quits, or below 20% battery on battery; if it ever quits without doing so, it switches sleep back on when it next opens. `pmset` needs root, so **Set Up…** asks for your admin password once, to add a rule (`/etc/sudoers.d/agent-buddy-sleep`, checked with `visudo`) letting Agent Buddy run just those two commands; **Remove the rule…** takes it away. A closed MacBook in a bag stays awake, and warm, while agents work. `pmset -g assertions` shows the hold, naming the agents. Off unless you turn it on.
+- **Show working agents on the lock screen.** While the Mac is locked, a quiet notification lists the agents at work, such as "Claude Code · head_show · since 9:40 AM". It says when the Mac is kept awake for them ("Kept awake till they're done, lid closed too"), changes as agents start and finish, and goes when you unlock. It needs notifications allowed for Agent Buddy. To read it on the lock screen, choose **Show previews: Always** under **System Settings › Notifications › Agent Buddy**. A Focus, such as Work or Do Not Disturb, silences it unless Agent Buddy is one of that Focus's allowed apps (**System Settings › Focus › *the Focus* › Allowed Notifications › Apps**). `"Agent Buddy.app/Contents/MacOS/AgentBuddy" --notification-status` prints what macOS allows. On by default.
 
 An agent counts as working from your prompt until its job ends. A job that goes quiet for 20 minutes stops counting. If the agent's process is still running on this Mac, it keeps counting for up to 3 hours, because a long build or test writes nothing until it's done. The section also lists who's working now.
 

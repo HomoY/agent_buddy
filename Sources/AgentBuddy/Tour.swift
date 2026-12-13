@@ -575,11 +575,11 @@ final class Tour: NSObject, NSApplicationDelegate {
         }
         write(general, to: "4-settings/general-and-servers.gif")
 
-        // While agents work.
+        // Keep agents working.
         var working: [Shot] = []
-        if let shot = await shot(page(.general), mark: ["Keep the Mac awake while an agent is working", "Show working agents on the lock screen"],
-                                 title: "While agents work",
-                                 detail: "Keep the Mac awake while one works (closing the lid still sleeps it), and list the agents at work on the lock screen.") {
+        if let shot = await shot(page(.general), mark: ["Keep the Mac awake while an agent is working", "Even with the lid closed", "Show working agents on the lock screen"],
+                                 title: "Keep agents working",
+                                 detail: "Keep the Mac awake while one works, even with the lid closed if you like, and list the agents at work on the lock screen.") {
             working.append(shot)
         }
         if let shot = await shot(page(.general), mark: ["Working now, keeping the Mac awake"], title: "Who's working now",

@@ -66,6 +66,68 @@ enum AwakeSelfTest {
         status.update([claude])
         check(posts.count == 4, "off in Settings: nothing on the lock screen")
 
+        // With the lid closed: macOS's sleep off while agents work (pmset stood in for: nothing changes here).
+        print("With the lid closed")
+        let suite = "io.github.homoy.agentbuddy.selftest-lid"
+        let scratch = UserDefaults(suiteName: suite) ?? .standard
+        scratch.removePersistentDomain(forName: suite)
+        defer { scratch.removePersistentDomain(forName: suite) }
+        let lid = LidKeeper(defaults: scratch)
+        var ran: [Bool] = []
+        var battery: (percent: Int, onAdapter: Bool)? = (80, false)
+        var setUp = false
+        lid.run = { disable in ran.append(disable); return true }
+        lid.power = { battery }
+        lid.isSetUp = { setUp }
+        lid.update(working: [claude], enabled: true)
+        check(!lid.holding && ran.isEmpty, "its rule not set up: sleep left as it is")
+        setUp = true
+        lid.update(working: [claude], enabled: true)
+        check(lid.holding && ran == [true] && scratch.bool(forKey: LidKeeper.holdingKey), "an agent working: sleep off, and remembered")
+        lid.update(working: [claude, codex], enabled: true)
+        check(ran == [true], "more agents: nothing to run again")
+        lid.update(working: [], enabled: true)
+        check(!lid.holding && ran == [true, false] && !scratch.bool(forKey: LidKeeper.holdingKey), "none working: sleep back on")
+        lid.update(working: [claude], enabled: false)
+        check(!lid.holding && ran.count == 2, "off in Settings: sleep left on")
+        battery = (15, false)
+        lid.update(working: [claude], enabled: true)
+        check(!lid.holding && lid.lowOnBattery, "below 20% on battery: sleep stays on")
+        battery = (15, true)
+        lid.update(working: [claude], enabled: true)
+        check(lid.holding && !lid.lowOnBattery, "low but on the adapter: sleep off")
+        battery = (12, false)
+        lid.update(working: [claude], enabled: true)
+        check(!lid.holding, "unplugged below 20%: sleep back on")
+        battery = nil
+        lid.update(working: [claude], enabled: true)
+        lid.release()
+        check(!lid.holding && ran.last == false, "quitting: sleep back on")
+        // A run that quit with sleep off: the next one switches it back on at launch.
+        scratch.set(true, forKey: LidKeeper.holdingKey)
+        ran = []
+        lid.recover()
+        check(ran == [false] && !scratch.bool(forKey: LidKeeper.holdingKey), "left off by a crash: switched back on at launch")
+        let rule = LidKeeper.rule(user: "someone")
+        check(rule.contains("someone ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0")
+              && !rule.contains("ALL=(ALL)") && rule.components(separatedBy: "NOPASSWD").count == 2,
+              "the rule allows those two commands alone, for this user")
+        let draft = FileManager.default.temporaryDirectory.appendingPathComponent("ab-lid-rule-\(UUID().uuidString.prefix(8))")
+        try? LidKeeper.rule(user: NSUserName()).write(to: draft, atomically: true, encoding: .utf8)
+        check(LidKeeper.check(draft.path), "visudo finds the rule well formed")
+        try? "nonsense ALL=(\n".write(to: draft, atomically: true, encoding: .utf8)
+        check(!LidKeeper.check(draft.path), "and a broken one not")
+        try? FileManager.default.removeItem(at: draft)
+        var tagged: [String] = []
+        let tagging = LockScreenStatus(post: { _, _, body in tagged.append(body) }, remove: { _ in })
+        tagging.tag = { "Kept awake till they're done, lid closed too" }
+        tagging.update([claude])
+        tagging.setLocked(true)
+        check(tagged.last?.hasPrefix("Kept awake till they're done, lid closed too\nClaude Code · head_show") == true,
+              "the lock screen says the Mac's kept awake, lid closed too, above the agents")
+        if let power = LidKeeper.powerSource() {
+            check((0...100).contains(power.percent), "this Mac's battery reads: \(power.percent)%, \(power.onAdapter ? "on the adapter" : "on battery")")
+        }
         print(failures == 0 ? "Awake self-test passed." : "\(failures) awake checks failed.")
         return failures == 0 ? 0 : 1
     }

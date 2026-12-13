@@ -178,10 +178,13 @@ final class AppModel: ObservableObject {
     /// The agents in the middle of a turn now.
     @Published private(set) var working: [WorkingSession] = []
     private let awake = AwakeKeeper()
+    /// Agents working with the lid closed: macOS's sleep off while they do.
+    let lid = LidKeeper()
     private lazy var lockScreen = LockScreenStatus(notifier: notifier)
     private var workingTimer: Timer?
-    /// Whether the Mac is being kept awake now.
+    /// Whether the Mac is being kept awake now; with the lid closed too.
     @Published private(set) var keepingAwake = false
+    @Published private(set) var keepingAwakeLidClosed = false
 
     private let watcher = TranscriptWatcher()
     /// Gemini CLI, Qwen Code, OpenCode, Cursor's agent and DeepSeek Harness, through their logs.
@@ -214,6 +217,8 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
+        // Sleep back on, if a run that quit unexpectedly left it off for agents with the lid closed.
+        lid.recover()
         // Which model each of Claude Code's aliases means now ("fable": Fable 5.2), for the message box's menu.
         Task.detached(priority: .utility) { ClaudeModels.learn() }
         let everyRead = UserDefaults.standard.bool(forKey: "debugWatcher")
@@ -244,6 +249,10 @@ final class AppModel: ObservableObject {
         }
         logWatcher.start()
         lockScreen.enabled = { [weak self] in self?.settings.lockScreenStatus ?? false }
+        lockScreen.tag = { [weak self] in
+            guard let self, self.awake.isHolding else { return nil }
+            return self.lid.holding ? "Kept awake till they're done, lid closed too" : "Kept awake till they're done"
+        }
         lockScreen.start()
         // A turn's last work ages; a quiet one stops counting after a while.
         workingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -793,13 +802,22 @@ final class AppModel: ObservableObject {
         setWorking(working)
     }
 
-    /// Keeps the Mac awake, and the lock screen's list, as the settings say.
-    private func applyWorking() {
+    /// Keeps the Mac awake (with the lid closed too), and the lock screen's list, as the settings say.
+    func applyWorking() {
         awake.update(working: working, enabled: settings.keepAwake, display: settings.keepDisplayAwake)
+        lid.update(working: working, enabled: settings.keepAwake && settings.keepAwakeLidClosed)
         if keepingAwake != awake.isHolding {
             keepingAwake = awake.isHolding
         }
+        if keepingAwakeLidClosed != lid.holding {
+            keepingAwakeLidClosed = lid.holding
+        }
         lockScreen.update(working)
+    }
+
+    /// Quitting: sleep back on.
+    func letSleep() {
+        lid.release()
     }
 
     // MARK: - Agent windows

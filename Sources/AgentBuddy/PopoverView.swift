@@ -754,7 +754,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
-        case .general: return "Updates, agents to track, selections, while agents work, and startup"
+        case .general: return "Updates, agents to track, selections, keeping agents working, and startup"
         case .reminders: return "Which reminders come, and how"
         case .appearance: return "Light or dark, transparency, the menu bar and floating panel, and text sizes"
         case .servers: return "Agents on your servers, over SSH"
@@ -991,7 +991,7 @@ struct SettingsPage: View {
             Toggle("Connect to the session when its window opens", isOn: $settings.connectOnOpen)
                 .help("Opening an agent window moves its Claude Code or Codex session here, so what you send goes straight into the running agent")
         }
-        group("While agents work") {
+        group("Keep agents working") {
             WhileWorkingSettings()
         }
         group("Startup") {
@@ -1184,8 +1184,96 @@ struct SettingsPage: View {
 
 }
 
-/// Settings ▸ General ▸ While agents work: keeping the Mac awake, the lock screen's list,
+/// Settings ▸ General ▸ Keep agents working: keeping the Mac awake (lid closed too), the lock screen's list,
 /// and who's working now.
+/// Under "Even with the lid closed": what it does, its rule set up or not, and whether it's at work.
+struct LidClosedSetup: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
+    @State private var isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
+    @State private var problem: String?
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(settings.keepAwakeLidClosed
+                 ? "Closing the lid doesn't sleep the Mac while an agent works: macOS's sleep is off until none is, until Agent Buddy quits, or below 20% battery. A closed Mac in a bag stays awake, and warm, meanwhile."
+                 : "Closing the lid sleeps the Mac, and agents stop till it opens. Tick this to keep them working with it closed.")
+                .uiFont(10.5)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if settings.keepAwakeLidClosed {
+                if !isSetUp {
+                    HStack(spacing: 8) {
+                        Label("Needs your admin password once, to let Agent Buddy switch sleep off and on (just those two commands).",
+                              systemImage: "lock")
+                            .uiFont(10.5)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Set Up\u{2026}") { setUp() }
+                            .controlSize(.small)
+                            .disabled(busy)
+                    }
+                } else if model.keepingAwakeLidClosed {
+                    Label("Sleep is off now: agents keep working with the lid closed.", systemImage: "laptopcomputer")
+                        .uiFont(10.5, weight: .medium)
+                        .foregroundStyle(Theme.success)
+                } else if model.lid.lowOnBattery {
+                    Label("Sleep stays on: the battery is below \(LidKeeper.lowBattery)%.", systemImage: "battery.25")
+                        .uiFont(10.5)
+                        .foregroundStyle(.orange)
+                } else {
+                    Label("Ready: sleep goes off when an agent starts working.", systemImage: "checkmark.circle")
+                        .uiFont(10.5)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if isSetUp {
+                Button("Remove the rule\u{2026}") { remove() }
+                    .buttonStyle(.link)
+                    .uiFont(10.5)
+                    .disabled(busy)
+                    .help("Takes away the rule that lets Agent Buddy switch sleep off and on (asks for your admin password)")
+            }
+            if let problem {
+                Text(problem)
+                    .uiFont(10.5)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func setUp() {
+        busy = true
+        problem = nil
+        Task.detached {
+            let failed = LidKeeper.setUp()
+            await MainActor.run {
+                busy = false
+                problem = failed
+                isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
+                model.applyWorking()
+            }
+        }
+    }
+
+    private func remove() {
+        busy = true
+        problem = nil
+        model.letSleep()
+        Task.detached {
+            let failed = LidKeeper.remove()
+            await MainActor.run {
+                busy = false
+                problem = failed
+                isSetUp = FileManager.default.fileExists(atPath: LidKeeper.rulePath)
+                model.applyWorking()
+            }
+        }
+    }
+}
+
 struct WhileWorkingSettings: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
@@ -1196,7 +1284,13 @@ struct WhileWorkingSettings: View {
             Toggle("Keep the display on too", isOn: $settings.keepDisplayAwake)
                 .disabled(!settings.keepAwake)
                 .padding(.leading, 18)
-            note("Like Codex's \u{201C}Prevent sleep while running\u{201D}, for every agent here and on your servers. Closing the lid still sleeps the Mac.")
+            Toggle("Even with the lid closed", isOn: $settings.keepAwakeLidClosed)
+                .disabled(!settings.keepAwake)
+                .padding(.leading, 18)
+                .onChange(of: settings.keepAwakeLidClosed) { _ in model.applyWorking() }
+            note("Like Codex's \u{201C}Prevent sleep while running\u{201D}, for every agent here and on your servers.")
+            LidClosedSetup()
+                .padding(.leading, 18)
             Toggle("Show working agents on the lock screen", isOn: $settings.lockScreenStatus)
             note("A quiet notification lists them while the Mac is locked. It needs Agent Buddy\u{2019}s notifications on, with Show previews: Always; a Focus hides it unless Agent Buddy is among its allowed apps.")
             if settings.lockScreenStatus {
