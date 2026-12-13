@@ -121,3 +121,67 @@ func checkProjects() {
     check(Projects.claudeFolder(of: "/elsewhere/x", sessions: [], roots: roots) == roots.claudeProjects.appendingPathComponent("-elsewhere-x"),
           "a folder without Claude Code's sessions: its folder as Claude Code would name it")
 }
+
+/// A project's instructions and memory on a server: the script run here, in a
+/// scratch home standing in for the server's.
+func checkRemoteProjectFiles() {
+    print("Project files on a server")
+    let manager = FileManager.default
+    let home = manager.temporaryDirectory.appendingPathComponent("ab-remote-project-\(UUID().uuidString.prefix(8))")
+    defer { try? manager.removeItem(at: home) }
+    let folder = home.appendingPathComponent("work/site")
+    let memory = home.appendingPathComponent(".claude/projects/\(Projects.claudeName(of: folder.path))/memory")
+    try? manager.createDirectory(at: folder.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    try? manager.createDirectory(at: memory, withIntermediateDirectories: true)
+    try? "# Site\nUse pnpm.\n".write(to: folder.appendingPathComponent(".claude/CLAUDE.md"), atomically: true, encoding: .utf8)
+    try? "- [Deploys](deploys.md)\n".write(to: memory.appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
+    try? "Deploy on Fridays · 周五部署\n".write(to: memory.appendingPathComponent("deploys.md"), atomically: true, encoding: .utf8)
+    try? "not a memory".write(to: memory.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+    let transport = ["/usr/bin/env", "HOME=\(home.path)", "PATH=/usr/bin:/bin", "python3", "-"]
+
+    guard case .success(let listed) = RemoteProjectFiles.list(host: "gpu", folder: folder.path, claudeLog: nil, transport: transport) else {
+        check(false, "lists the project's files there")
+        return
+    }
+    check(listed.instructions.map(\.name) == [".claude/CLAUDE.md", "AGENTS.md"] && listed.instructions.map(\.exists) == [true, false],
+          "its instructions: .claude/CLAUDE.md where that's the one, AGENTS.md not made yet: \(listed.instructions.map(\.name))")
+    check(listed.instructions.first?.lines == 3 && listed.instructions.allSatisfy { $0.host == "gpu" }, "each with its lines, and its server")
+    check(listed.memory.map(\.name) == ["MEMORY.md", "deploys.md"], "Claude Code's memory of it, MEMORY.md first, .md files alone")
+    let beside = RemoteProjectFiles.list(host: "gpu", folder: "/elsewhere", claudeLog: memory.deletingLastPathComponent().appendingPathComponent("s1.jsonl").path,
+                                         transport: transport)
+    if case .success(let found) = beside {
+        check(found.memory.count == 2, "a Claude Code log there known: its memory beside it")
+    } else {
+        check(false, "a Claude Code log there known: its memory beside it")
+    }
+
+    let deploys = memory.appendingPathComponent("deploys.md").path
+    guard case .success(let read) = RemoteProjectFiles.read(host: "gpu", path: deploys, transport: transport), let modified = read.modified else {
+        check(false, "reads a file there")
+        return
+    }
+    check(read.text == "Deploy on Fridays · 周五部署\n", "reads a file there, \"·\" and Chinese as they are")
+    let saved = RemoteProjectFiles.write(host: "gpu", path: deploys, text: "Deploy on Thursdays · 周四部署\n", expected: modified, transport: transport)
+    check((try? String(contentsOfFile: deploys, encoding: .utf8)) == "Deploy on Thursdays · 周四部署\n" && (try? saved.get()) != .changed,
+          "writes it, as read")
+    try? "An agent wrote this\n".write(toFile: deploys, atomically: true, encoding: .utf8)
+    try? manager.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: deploys)
+    let stale = RemoteProjectFiles.write(host: "gpu", path: deploys, text: "Mine\n", expected: modified, transport: transport)
+    check((try? stale.get()) == .changed && (try? String(contentsOfFile: deploys, encoding: .utf8)) == "An agent wrote this\n",
+          "changed there since it was read: not written over unseen")
+    _ = RemoteProjectFiles.write(host: "gpu", path: deploys, text: "Mine\n", expected: modified, force: true, transport: transport)
+    check((try? String(contentsOfFile: deploys, encoding: .utf8)) == "Mine\n", "unless you save again")
+    let agents = folder.appendingPathComponent("AGENTS.md").path
+    let made = RemoteProjectFiles.write(host: "gpu", path: agents, text: "Be brief.\n", expected: nil, transport: transport)
+    check((try? made.get()) != .changed && manager.fileExists(atPath: agents), "one not made yet: saving makes it")
+
+    let moved = RemoteProjectFiles.forget(host: "gpu", path: deploys, transport: transport)
+    let kept = memory.deletingLastPathComponent().appendingPathComponent("memory-forgotten/deploys.md").path
+    check((try? moved.get()) == kept && !manager.fileExists(atPath: deploys) && manager.fileExists(atPath: kept),
+          "forgetting moves it out of Claude Code's way, into memory-forgotten beside it")
+    if case .failure(let problem) = RemoteProjectFiles.read(host: "gpu", path: deploys, transport: ["/usr/bin/false"]) {
+        check(problem.message.hasPrefix("gpu:"), "a server that fails says so: \(problem.message)")
+    } else {
+        check(false, "a server that fails says so")
+    }
+}

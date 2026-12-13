@@ -1513,6 +1513,7 @@ if arguments.first == "--stats" {
     checkBranches()
     checkUpdates()
     checkProjects()
+    checkRemoteProjectFiles()
     checkBackup()
     checkBackupChosen()
     checkRoundTrip()

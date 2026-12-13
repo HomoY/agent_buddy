@@ -212,8 +212,19 @@ public enum Projects {
         public var exists: Bool
         public var modified: Date?
         public var lines: Int
+        /// The server it's on; nil, this Mac.
+        public var host: String?
 
-        public var id: String { path }
+        public init(name: String, path: String, exists: Bool, modified: Date?, lines: Int, host: String? = nil) {
+            self.name = name
+            self.path = path
+            self.exists = exists
+            self.modified = modified
+            self.lines = lines
+            self.host = host
+        }
+
+        public var id: String { "\(host ?? "")|\(path)" }
     }
 
     /// What every session there is told: Claude Code's CLAUDE.md (in the folder,
