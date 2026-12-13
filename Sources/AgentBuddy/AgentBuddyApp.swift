@@ -322,8 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model?.stopStreams()
-        // Sleep on again, if agents were kept working with the lid closed.
-        model?.letSleep()
+        // Sleep on again, if agents were kept working with the lid closed; your lock screen message back.
+        model?.quitting()
     }
 
     /// The menu bar item (app icon, numbers or hidden) and the floating panel.

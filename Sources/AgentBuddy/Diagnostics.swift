@@ -8,6 +8,8 @@ enum Diagnostics {
     static let file = folder.appendingPathComponent("agentbuddy.log")
     private static let queue = DispatchQueue(label: "AgentBuddy.Diagnostics")
     private static let limit = 2_000_000
+    /// A self-test's stand-ins say nothing here: their "sleep back on" isn't this Mac's.
+    nonisolated(unsafe) static var quiet = false
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -17,6 +19,7 @@ enum Diagnostics {
     }()
 
     static func log(_ message: String) {
+        guard !quiet else { return }
         let line = "\(clock.string(from: Date())) \(message)\n"
         queue.async {
             let manager = FileManager.default

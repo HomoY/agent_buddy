@@ -180,10 +180,14 @@ final class AppModel: ObservableObject {
     private let awake = AwakeKeeper()
     /// Agents working with the lid closed: macOS's sleep off while they do.
     let lid = LidKeeper()
+    /// The agents at work under your name on the lock screen, once its helper's set up.
+    let lockMessage = LockMessage()
     private lazy var lockScreen = LockScreenStatus(notifier: notifier)
     private var workingTimer: Timer?
     /// Whether the Mac is being kept awake now; with the lid closed too.
     @Published private(set) var keepingAwake = false
+    /// The agents at work are under your name on the lock screen now.
+    @Published private(set) var lockMessageUp = false
     @Published private(set) var keepingAwakeLidClosed = false
 
     private let watcher = TranscriptWatcher()
@@ -219,6 +223,8 @@ final class AppModel: ObservableObject {
     func start() {
         // Sleep back on, if a run that quit unexpectedly left it off for agents with the lid closed.
         lid.recover()
+        // Your lock screen message back, if a run that quit unexpectedly left the agents' up.
+        lockMessage.recover()
         // Which model each of Claude Code's aliases means now ("fable": Fable 5.2), for the message box's menu.
         Task.detached(priority: .utility) { ClaudeModels.learn() }
         let everyRead = UserDefaults.standard.bool(forKey: "debugWatcher")
@@ -248,11 +254,12 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.refreshWorking() }
         }
         logWatcher.start()
-        lockScreen.enabled = { [weak self] in self?.settings.lockScreenStatus ?? false }
-        lockScreen.tag = { [weak self] in
-            guard let self, self.awake.isHolding else { return nil }
-            return self.lid.holding ? "Kept awake till they're done, lid closed too" : "Kept awake till they're done"
+        // A notification on the lock screen, unless they're under your name there.
+        lockScreen.enabled = { [weak self] in
+            guard let self else { return false }
+            return self.settings.lockScreenStatus && !self.lockMessage.isSetUp()
         }
+        lockScreen.tag = { [weak self] in self?.awakeLine(for: self?.working.count ?? 0) }
         lockScreen.start()
         // A turn's last work ages; a quiet one stops counting after a while.
         workingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -812,12 +819,29 @@ final class AppModel: ObservableObject {
         if keepingAwakeLidClosed != lid.holding {
             keepingAwakeLidClosed = lid.holding
         }
+        lockMessage.show(settings.lockScreenStatus ? LockMessage.text(working, awake: awakeLine(for: working.count)) : nil)
+        if lockMessageUp != (lockMessage.shown != nil) {
+            lockMessageUp = lockMessage.shown != nil
+        }
         lockScreen.update(working)
     }
 
-    /// Quitting: sleep back on.
+    /// Whether the Mac's kept awake for the agents at work, for the lock screen; nil, it isn't.
+    private func awakeLine(for count: Int) -> String? {
+        guard awake.isHolding else { return nil }
+        let done = count == 1 ? "Kept awake till it's done" : "Kept awake till they're done"
+        return lid.holding ? "\(done), lid closed too" : done
+    }
+
+    /// Sleep back on (taking the lid rule away, or quitting).
     func letSleep() {
         lid.release()
+    }
+
+    /// Quitting: sleep back on, and your lock screen message back as it was.
+    func quitting() {
+        lid.release()
+        lockMessage.show(nil)
     }
 
     // MARK: - Agent windows

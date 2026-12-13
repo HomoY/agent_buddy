@@ -145,16 +145,20 @@ final class LidKeeper {
         } catch {
             return "The rule couldn't be written: \(error.localizedDescription)"
         }
-        guard check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
-        return administrator("/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
+        guard AdminRule.check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
+        return AdminRule.administrator("/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
     }
 
     /// Takes the rule away again (macOS asks for an admin password), sleep on first.
     nonisolated static func remove() -> String? {
         _ = pmset(false)
-        return administrator("/bin/rm -f '\(rulePath)'")
+        return AdminRule.administrator("/bin/rm -f '\(rulePath)'")
     }
+}
 
+/// Rules that let Agent Buddy run a command or two as root without asking:
+/// checked with visudo, then put in place with your admin password, once.
+enum AdminRule {
     /// Whether visudo finds a rule file well formed.
     nonisolated static func check(_ path: String) -> Bool {
         let process = Process()
@@ -181,6 +185,167 @@ final class LidKeeper {
         process.waitUntilExit()
         guard process.terminationStatus != 0 else { return nil }
         return said.contains("-128") ? "Cancelled." : "It wasn't set up: \(said.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+}
+
+/// While agents work, a line under your name on the lock screen: macOS's own
+/// lock screen message (System Settings ▸ Lock Screen ▸ Show message when
+/// locked), naming the agents at work. A message of yours stays, under it, and is
+/// put back as it was when they're done, when Agent Buddy quits, or (if a copy
+/// quit without) at the next launch. The message is the system's, so writing it
+/// takes root: a small helper, set up once with your admin password, that writes
+/// that message and nothing else.
+@MainActor
+final class LockMessage {
+    nonisolated static let helperPath = "/Library/PrivilegedHelperTools/agent-buddy-lock-message"
+    nonisolated static let rulePath = "/etc/sudoers.d/agent-buddy-lock-message"
+    static let holdingKey = "lockMessage.holding"
+    static let originalKey = "lockMessage.original"
+
+    /// Writes the message (nil: none); whether it did (replaced in the self-test).
+    var write: (_ text: String?) -> Bool = LockMessage.helper
+    /// The message there now: yours, before Agent Buddy's goes up.
+    var current: () -> String? = LockMessage.read
+    var isSetUp: () -> Bool = { LockMessage.installed }
+    /// Agent Buddy's lines up now; nil, none.
+    private(set) var shown: String?
+    /// While the helper's being taken away: nothing goes up, so nothing's left up with no helper to take it down.
+    var held = false
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// At launch: yours back, if a copy that quit unexpectedly left Agent Buddy's up.
+    func recover() {
+        guard defaults.bool(forKey: Self.holdingKey) else { return }
+        Diagnostics.log("lock message: putting yours back, left by the last run")
+        if write(defaults.string(forKey: Self.originalKey)) {
+            defaults.set(false, forKey: Self.holdingKey)
+            defaults.removeObject(forKey: Self.originalKey)
+        }
+    }
+
+    /// Agent Buddy's lines under your name; nil takes them away, yours back as it was.
+    func show(_ text: String?) {
+        let text = held ? nil : text.flatMap { $0.isEmpty ? nil : $0 }
+        guard text != shown else { return }
+        if let text {
+            guard isSetUp() else { return }
+            if !defaults.bool(forKey: Self.holdingKey) {
+                defaults.set(current(), forKey: Self.originalKey)
+                defaults.set(true, forKey: Self.holdingKey)
+            }
+            guard write([text, defaults.string(forKey: Self.originalKey)].compactMap { $0 }.joined(separator: "\n")) else {
+                Diagnostics.log("lock message: the helper didn't write it")
+                return
+            }
+            shown = text
+            Diagnostics.log("lock message: \(text.prefix { $0 != "\n" })")
+        } else {
+            guard defaults.bool(forKey: Self.holdingKey) else {
+                shown = nil
+                return
+            }
+            guard write(defaults.string(forKey: Self.originalKey)) else {
+                Diagnostics.log("lock message: the helper didn't put yours back")
+                return
+            }
+            defaults.set(false, forKey: Self.holdingKey)
+            defaults.removeObject(forKey: Self.originalKey)
+            shown = nil
+            Diagnostics.log("lock message: taken away")
+        }
+    }
+
+    /// Who's working, then whether the Mac's kept awake for them.
+    static func text(_ working: [WorkingSession], awake: String?) -> String? {
+        guard let first = working.first else { return nil }
+        let named = working.prefix(3).map(\.label).joined(separator: ", ")
+        let more = working.count > 3 ? " and \(working.count - 3) more" : ""
+        let who = working.count == 1 ? "\(first.label) is working" : "\(working.count) agents are working: \(named)\(more)"
+        return [who, awake].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    nonisolated static var installed: Bool {
+        FileManager.default.fileExists(atPath: rulePath) && FileManager.default.isExecutableFile(atPath: helperPath)
+    }
+
+    /// `sudo -n` the helper, as the rule allows: never asks for a password.
+    nonisolated static func helper(_ text: String?) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        process.arguments = ["-n", helperPath] + (text.map { [$0] } ?? [])
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    /// The lock screen message now, as System Settings has it; nil, none.
+    nonisolated static func read() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        process.arguments = ["read", "/Library/Preferences/com.apple.loginwindow", "LoginwindowText"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        var text = String(decoding: data, as: UTF8.self)
+        if text.hasSuffix("\n") { text.removeLast() }
+        return text.isEmpty ? nil : text
+    }
+
+    /// The helper: one argument sets the message, none takes it away; nothing else.
+    nonisolated static let script = """
+        #!/bin/sh
+        # Agent Buddy: the message under your name on the lock screen (System Settings >
+        # Lock Screen > Show message when locked). One argument sets it, none takes it
+        # away. It writes nothing else.
+        domain=/Library/Preferences/com.apple.loginwindow
+        case "$#" in
+          0) /usr/bin/defaults delete "$domain" LoginwindowText 2>/dev/null; exit 0 ;;
+          1) exec /usr/bin/defaults write "$domain" LoginwindowText -string "$1" ;;
+          *) exit 64 ;;
+        esac
+
+        """
+
+    /// The rule: just the helper, for this user, without a password.
+    nonisolated static func rule(user: String) -> String {
+        "# Agent Buddy: the agents at work under your name on the lock screen, and gone after.\n"
+            + "\(user) ALL=(root) NOPASSWD: \(helperPath)\n"
+    }
+
+    /// Puts the helper (root's, in a folder only root can write) and its rule in
+    /// place. macOS asks for an admin password. Nil when it worked, else why not.
+    nonisolated static func setUp(user: String = NSUserName()) -> String? {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("agent-buddy-lock-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let helper = scratch.appendingPathComponent("helper"), draft = scratch.appendingPathComponent("rule")
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try script.write(to: helper, atomically: true, encoding: .utf8)
+            try rule(user: user).write(to: draft, atomically: true, encoding: .utf8)
+        } catch {
+            return "The helper couldn't be written: \(error.localizedDescription)"
+        }
+        guard AdminRule.check(draft.path) else { return "The rule didn't pass visudo's check, so it wasn't set up." }
+        let folder = (helperPath as NSString).deletingLastPathComponent
+        return AdminRule.administrator(
+            "/usr/bin/install -d -m 0755 -o root -g wheel '\(folder)' && "
+                + "/usr/bin/install -m 0755 -o root -g wheel '\(helper.path)' '\(helperPath)' && "
+                + "/usr/bin/install -m 0440 -o root -g wheel '\(draft.path)' '\(rulePath)'")
+    }
+
+    /// Takes the helper and its rule away again (macOS asks for an admin password).
+    nonisolated static func remove() -> String? {
+        AdminRule.administrator("/bin/rm -f '\(rulePath)' '\(helperPath)'")
     }
 }
 

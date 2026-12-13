@@ -21,7 +21,7 @@ Click the gear at the top of the popover.
 
 - **Keep the Mac awake while an agent is working**, here or on a server, and optionally the display too.
 - **Even with the lid closed**: macOS's sleep switched off while agents work, and back on when they're done, when Agent Buddy quits, or below 20% battery. **Set Up…** asks for your admin password once, for a rule letting Agent Buddy run just `pmset -a disablesleep 1` and `0`.
-- **Show working agents on the lock screen** as a quiet notification while the Mac is locked, saying when the Mac is kept awake for them ("Kept awake till they're done, lid closed too").
+- **Show working agents on the lock screen** under your name, as macOS's lock screen message, with whether the Mac is kept awake for them ("Kept awake till it's done, lid closed too"). A message of yours stays under it. **Set Up…** asks for your admin password once, for a helper that writes just that message; till then, a quiet notification lists them while the Mac is locked.
 - **Working now** lists the agents at work. The Mac sleeps again when they're done.
 
 ## Reminders

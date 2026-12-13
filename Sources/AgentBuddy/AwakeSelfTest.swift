@@ -8,6 +8,7 @@ import IOKit.pwr_mgt
 @MainActor
 enum AwakeSelfTest {
     static func run() -> Int32 {
+        Diagnostics.quiet = true
         var failures = 0
         func check(_ ok: Bool, _ what: String) {
             print(ok ? "  ok    \(what)" : "  FAIL  \(what)")
@@ -145,9 +146,9 @@ enum AwakeSelfTest {
               "the rule allows those two commands alone, for this user")
         let draft = FileManager.default.temporaryDirectory.appendingPathComponent("ab-lid-rule-\(UUID().uuidString.prefix(8))")
         try? LidKeeper.rule(user: NSUserName()).write(to: draft, atomically: true, encoding: .utf8)
-        check(LidKeeper.check(draft.path), "visudo finds the rule well formed")
+        check(AdminRule.check(draft.path), "visudo finds the rule well formed")
         try? "nonsense ALL=(\n".write(to: draft, atomically: true, encoding: .utf8)
-        check(!LidKeeper.check(draft.path), "and a broken one not")
+        check(!AdminRule.check(draft.path), "and a broken one not")
         try? FileManager.default.removeItem(at: draft)
         var tagged: [String] = []
         let tagging = LockScreenStatus(post: { _, _, body in tagged.append(body) }, remove: { _ in })
@@ -157,6 +158,95 @@ enum AwakeSelfTest {
         tagging.setLocked(true)
         check(tagged.last?.hasPrefix("Kept awake till they're done, lid closed too\nClaude Code · head_show") == true,
               "the lock screen says the Mac's kept awake, lid closed too, above the agents")
+
+        // Under your name: the lock screen message (its helper stood in for: nothing changes here).
+        print("Under your name on the lock screen")
+        let messageSuite = "io.github.homoy.agentbuddy.selftest-lockmessage"
+        let messages = UserDefaults(suiteName: messageSuite) ?? .standard
+        messages.removePersistentDomain(forName: messageSuite)
+        defer { messages.removePersistentDomain(forName: messageSuite) }
+        var written: [String?] = []
+        var yours: String? = "If found, call 555 0100"
+        var helperThere = false
+        func lockMessage() -> LockMessage {
+            let message = LockMessage(defaults: messages)
+            message.write = { text in written.append(text); return true }
+            message.current = { yours }
+            message.isSetUp = { helperThere }
+            return message
+        }
+        let message = lockMessage()
+        message.show("Claude Code · head_show is working")
+        check(written.isEmpty && message.shown == nil, "the helper not set up: nothing written")
+        helperThere = true
+        message.show("Claude Code · head_show is working")
+        check(written.last == "Claude Code · head_show is working\nIf found, call 555 0100" && message.shown != nil,
+              "set up: the agents under your name, your message under them")
+        yours = written.last ?? nil
+        message.show("Claude Code · head_show is working")
+        check(written.count == 1, "the same agents: not written again")
+        message.show("2 agents are working: Claude Code · head_show, Codex · site · on gpu")
+        check(written.last == "2 agents are working: Claude Code · head_show, Codex · site · on gpu\nIf found, call 555 0100",
+              "another starts: the line changes, your message still under it, not the agents' kept as yours")
+        message.show(nil)
+        check(written.last == "If found, call 555 0100" && message.shown == nil && !messages.bool(forKey: LockMessage.holdingKey),
+              "they're done: your message back as it was")
+        yours = nil
+        message.show("Codex · site · on gpu is working")
+        check(written.last == "Codex · site · on gpu is working", "without a message of yours: the agents alone")
+        yours = written.last ?? nil
+        let afterCrash = lockMessage()
+        afterCrash.recover()
+        check(written.last == .some(nil) && !messages.bool(forKey: LockMessage.holdingKey),
+              "left up by a crash: taken away at launch, none of yours to put back")
+        yours = "If found, call 555 0100"
+        let removing = lockMessage()
+        removing.show("Codex · site · on gpu is working")
+        let before = written.count
+        removing.held = true
+        removing.show(nil)
+        removing.show("Codex · site · on gpu is working")
+        check(written.count == before + 1 && written.last == "If found, call 555 0100" && removing.shown == nil,
+              "the helper being taken away: yours back, and nothing up again meanwhile")
+        let one = LockMessage.text([claude], awake: "Kept awake till it's done, lid closed too")
+        check(one == "Claude Code · head_show is working\nKept awake till it's done, lid closed too",
+              "one agent: who and where, then that the Mac's kept awake")
+        let five = LockMessage.text([claude, codex, claude, codex, claude], awake: nil)
+        check(five == "5 agents are working: Claude Code · head_show, Codex · site · on gpu, Claude Code · head_show and 2 more",
+              "five: the first three named, \(five ?? "none")")
+        check(LockMessage.text([], awake: "Kept awake") == nil, "none working: no line")
+        let messageRule = LockMessage.rule(user: "someone")
+        check(messageRule.contains("someone ALL=(root) NOPASSWD: /Library/PrivilegedHelperTools/agent-buddy-lock-message\n")
+              && messageRule.components(separatedBy: "NOPASSWD").count == 2 && !messageRule.contains("ALL=(ALL)"),
+              "the rule allows the helper alone, for this user")
+        let ruleDraft = FileManager.default.temporaryDirectory.appendingPathComponent("ab-lock-rule-\(UUID().uuidString.prefix(8))")
+        try? LockMessage.rule(user: NSUserName()).write(to: ruleDraft, atomically: true, encoding: .utf8)
+        check(AdminRule.check(ruleDraft.path), "visudo finds it well formed")
+        try? FileManager.default.removeItem(at: ruleDraft)
+        // The helper itself, writing a scratch file instead of the lock screen's.
+        let scratchPlist = FileManager.default.temporaryDirectory.appendingPathComponent("ab-loginwindow-\(UUID().uuidString.prefix(8))")
+        let helperCopy = scratchPlist.appendingPathExtension("sh")
+        try? LockMessage.script.replacingOccurrences(of: "domain=/Library/Preferences/com.apple.loginwindow", with: "domain=\(scratchPlist.path)")
+            .write(to: helperCopy, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: helperCopy); try? FileManager.default.removeItem(at: scratchPlist.appendingPathExtension("plist")) }
+        func runHelper(_ arguments: [String]) -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = [helperCopy.path] + arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return -1 }
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        func scratchMessage() -> String? {
+            NSDictionary(contentsOf: scratchPlist.appendingPathExtension("plist"))?["LoginwindowText"] as? String
+        }
+        check(runHelper(["Claude Code is working\nKept awake"]) == 0 && scratchMessage() == "Claude Code is working\nKept awake",
+              "the helper writes the message, two lines and all")
+        check(runHelper(["-delete"]) == 0 && scratchMessage() == "-delete", "as text, whatever it starts with")
+        check(runHelper(["a", "LoginHook"]) == 64 && scratchMessage() == "-delete", "two arguments: refused, nothing written")
+        check(runHelper([]) == 0 && scratchMessage() == nil, "none: the message taken away")
         if let power = LidKeeper.powerSource() {
             check((0...100).contains(power.percent), "this Mac's battery reads: \(power.percent)%, \(power.onAdapter ? "on the adapter" : "on battery")")
         }

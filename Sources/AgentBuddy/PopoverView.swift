@@ -1187,6 +1187,92 @@ struct SettingsPage: View {
 /// Settings ▸ General ▸ Keep agents working: keeping the Mac awake (lid closed too), the lock screen's list,
 /// and who's working now.
 /// Under "Even with the lid closed": what it does, its rule set up or not, and whether it's at work.
+/// The agents at work under your name on the lock screen: its helper set up
+/// (your admin password, once), or taken away again.
+struct LockMessageSetup: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
+    @Binding var isSetUp: Bool
+    @State private var problem: String?
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Under your name, as the lock screen\u{2019}s message (System Settings \u{25B8} Lock Screen): who\u{2019}s working, and whether the Mac\u{2019}s kept awake for them. A message of yours stays, under it, and is back as it was when they\u{2019}re done.")
+                .uiFont(10.5)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !isSetUp {
+                HStack(spacing: 8) {
+                    Label("Needs your admin password once, for a helper that writes that message and nothing else.", systemImage: "lock")
+                        .uiFont(10.5)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Set Up\u{2026}") { setUp() }
+                        .controlSize(.small)
+                        .disabled(busy)
+                }
+            } else if settings.lockScreenStatus {
+                if model.lockMessageUp {
+                    Label("Under your name now, till they\u{2019}re done.", systemImage: "person.crop.circle.badge.checkmark")
+                        .uiFont(10.5, weight: .medium)
+                        .foregroundStyle(Theme.success)
+                } else {
+                    Label("Ready: it goes up when an agent starts working.", systemImage: "checkmark.circle")
+                        .uiFont(10.5)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if isSetUp {
+                Button("Remove the helper\u{2026}") { remove() }
+                    .buttonStyle(.link)
+                    .uiFont(10.5)
+                    .disabled(busy)
+                    .help("Puts your lock screen message back and takes the helper away (asks for your admin password)")
+            }
+            if let problem {
+                Text(problem)
+                    .uiFont(10.5)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.leading, 18)
+    }
+
+    private func setUp() {
+        busy = true
+        problem = nil
+        Task.detached {
+            let failed = LockMessage.setUp()
+            await MainActor.run {
+                busy = false
+                problem = failed
+                isSetUp = LockMessage.installed
+                model.applyWorking()
+            }
+        }
+    }
+
+    private func remove() {
+        busy = true
+        problem = nil
+        // Yours back while the helper's still there to write it, and nothing up again meanwhile.
+        model.lockMessage.held = true
+        model.lockMessage.show(nil)
+        Task.detached {
+            let failed = LockMessage.remove()
+            await MainActor.run {
+                busy = false
+                problem = failed
+                isSetUp = LockMessage.installed
+                model.lockMessage.held = false
+                model.applyWorking()
+            }
+        }
+    }
+}
+
 struct LidClosedSetup: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
@@ -1277,6 +1363,7 @@ struct LidClosedSetup: View {
 struct WhileWorkingSettings: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
+    @State private var lockMessageSetUp = LockMessage.installed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1292,8 +1379,12 @@ struct WhileWorkingSettings: View {
             LidClosedSetup()
                 .padding(.leading, 18)
             Toggle("Show working agents on the lock screen", isOn: $settings.lockScreenStatus)
-            note("A quiet notification lists them while the Mac is locked. It needs Agent Buddy\u{2019}s notifications on, with Show previews: Always; a Focus hides it unless Agent Buddy is among its allowed apps.")
-            if settings.lockScreenStatus {
+                .onChange(of: settings.lockScreenStatus) { _ in model.applyWorking() }
+            LockMessageSetup(isSetUp: $lockMessageSetUp)
+            if !lockMessageSetUp {
+                note("Till then, a quiet notification lists them while the Mac is locked. It needs Agent Buddy\u{2019}s notifications on, with Show previews: Always; a Focus hides it unless Agent Buddy is among its allowed apps.")
+            }
+            if settings.lockScreenStatus && !lockMessageSetUp {
                 if model.notificationStatus != .allowed && model.notificationStatus != .unknown {
                     Label("Notifications are off for Agent Buddy, so nothing can show on the lock screen.",
                           systemImage: "exclamationmark.triangle.fill")

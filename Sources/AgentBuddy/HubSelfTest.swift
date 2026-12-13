@@ -71,7 +71,7 @@ enum HubSelfTest {
                             .environmentObject(settings)
                             .defaultAppStorage(defaults)
                             .background(Theme.card)
-                        ProjectsSelfTest.picture(view, size: NSSize(width: 900, height: 1100), to: folder.appendingPathComponent("settings-\(tab.rawValue).png"))
+                        ProjectsSelfTest.picture(view, size: NSSize(width: 900, height: 1500), to: folder.appendingPathComponent("settings-\(tab.rawValue).png"))
                     }
                 }
                 // Choosing projects and chats to back up.
