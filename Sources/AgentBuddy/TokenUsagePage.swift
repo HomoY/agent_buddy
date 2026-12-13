@@ -11,14 +11,17 @@ struct TokenUsagePage: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var period: StatsPeriod
     @State private var hovered: Int?
+    /// Sessions and projects picked to compare, their bars beside the chart's.
+    @State private var compared: [ComparedItem]
     /// Sessions and projects, as pictures open them.
     private let byProject: Bool
     private let open: Set<String>
 
     /// Starts on the last 7 days; pictures can start elsewhere.
-    init(period: StatsPeriod = .week, hovered: Int? = nil, byProject: Bool = false, open: Set<String> = []) {
+    init(period: StatsPeriod = .week, hovered: Int? = nil, byProject: Bool = false, open: Set<String> = [], compared: [ComparedItem] = []) {
         _period = State(initialValue: period)
         _hovered = State(initialValue: hovered)
+        _compared = State(initialValue: compared)
         self.byProject = byProject
         self.open = open
     }
@@ -64,7 +67,7 @@ struct TokenUsagePage: View {
     private func content(_ summary: StatsSummary, jobs: [JobTokens]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             tiles(summary)
-            chart(summary)
+            chart(summary, compare: series(summary, jobs: jobs))
             // Side by side, as tall as each other.
             HStack(alignment: .top, spacing: 14) {
                 agents(summary)
@@ -74,7 +77,7 @@ struct TokenUsagePage: View {
             if summary.bySource.count > 1 || !settings.remoteHosts.isEmpty {
                 places(summary)
             }
-            TokenBreakdown(jobs: jobs, loading: model.jobUsage.loading, byProject: byProject, open: open)
+            TokenBreakdown(jobs: jobs, loading: model.jobUsage.loading, compared: $compared, byProject: byProject, open: open)
         }
         .padding(.horizontal, 28)
         .padding(.top, 8)
@@ -118,14 +121,25 @@ struct TokenUsagePage: View {
 
     // MARK: Over time
 
-    private func chart(_ summary: StatsSummary) -> some View {
+    private func chart(_ summary: StatsSummary, compare: [StackedBarChart.Series]) -> some View {
         let present = Agent.allCases.filter { (summary.byAgent[$0]?.total ?? 0) > 0 }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                readout(summary)
+                readout(summary, compare: compare)
                 Spacer(minLength: 8)
-                // The legend: each agent's colour, named (two or more of them).
-                if present.count > 1 {
+                // Comparing: all of it, then each picked one, named; else each agent's colour.
+                if !compare.isEmpty {
+                    HStack(spacing: 12) {
+                        swatch(StackedBarChart.allColor, "All")
+                        ForEach(compare) { series in
+                            swatch(series.color, series.name)
+                        }
+                        Button("Clear") { compared = [] }
+                            .buttonStyle(.link)
+                            .uiFont(11)
+                            .help("Back to each agent's colours")
+                    }
+                } else if present.count > 1 {
                     HStack(spacing: 12) {
                         ForEach(present) { agent in
                             HStack(spacing: 5) {
@@ -138,16 +152,64 @@ struct TokenUsagePage: View {
                     }
                 }
             }
-            StackedBarChart(bars: summary.bars, period: period, hovered: $hovered, plotHeight: 190)
+            StackedBarChart(bars: summary.bars, period: period, hovered: $hovered, plotHeight: 190, compare: compare)
         }
         .padding(16)
         .card(radius: 16)
     }
 
+    private func swatch(_ color: Color, _ name: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
+            Text(name)
+                .uiFont(11)
+                .foregroundStyle(Theme.text2)
+                .lineLimit(1)
+                .frame(maxWidth: 150, alignment: .leading)
+        }
+    }
+
+    /// Each picked session's or project's tokens in each column: its jobs, by when they ended.
+    private func series(_ summary: StatsSummary, jobs: [JobTokens]) -> [StackedBarChart.Series] {
+        compared.map { item in
+            var values = Array(repeating: 0, count: summary.bars.count)
+            for job in jobs where item.holds(job) {
+                if let index = summary.bars.lastIndex(where: { $0.start <= job.at }) {
+                    values[index] += job.tokens.total
+                }
+            }
+            return StackedBarChart.Series(id: item.id, name: item.name, color: item.color, values: values)
+        }
+    }
+
     /// What the column pointed at holds, else what the chart is.
     @ViewBuilder
-    private func readout(_ summary: StatsSummary) -> some View {
-        if let index = hovered, summary.bars.indices.contains(index) {
+    private func readout(_ summary: StatsSummary, compare: [StackedBarChart.Series]) -> some View {
+        if let index = hovered, summary.bars.indices.contains(index), !compare.isEmpty {
+            let bar = summary.bars[index]
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(TokenStatistics.compact(bar.total))
+                        .uiFont(13, weight: .bold, digits: true)
+                        .foregroundStyle(Theme.text)
+                    Text(StatsFormat.slot(bar.start, period: period))
+                        .uiFont(11.5)
+                        .foregroundStyle(Theme.text3)
+                }
+                HStack(spacing: 10) {
+                    ForEach(compare) { series in
+                        HStack(spacing: 4) {
+                            Capsule().fill(series.color).frame(width: 9, height: 3)
+                            Text("\(series.name) \(TokenStatistics.compact(series.values[index]))")
+                                .uiFont(11, digits: true)
+                                .foregroundStyle(Theme.text2)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .frame(height: 34, alignment: .topLeading)
+        } else if let index = hovered, summary.bars.indices.contains(index) {
             let bar = summary.bars[index]
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -358,5 +420,48 @@ struct ShareRow<Mark: View>: View {
             .frame(height: 4)
         }
         .help("\(value.formatted()) tokens")
+    }
+}
+
+/// A session or project picked on Token Usage to compare: its bars beside the chart's columns.
+struct ComparedItem: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case session
+        case project
+    }
+
+    let kind: Kind
+    /// The session's window key, or the project's id.
+    let key: String
+    let name: String
+    /// Its colour, kept while it's picked so the others' don't change.
+    let slot: Int
+
+    /// At most this many at once; another picked, the first goes.
+    static let most = 5
+
+    var id: String { "\(kind == .session ? "session" : "project"):\(key)" }
+    var color: Color { Agent.allCases[slot % Agent.allCases.count].chartColor }
+
+    func holds(_ job: JobTokens) -> Bool {
+        switch kind {
+        case .session: job.windowKey == key
+        case .project: "\(job.project ?? "Elsewhere")|\(job.source ?? "")" == key
+        }
+    }
+
+    /// One click: this alone (again: none). With ⌃ or ⌘: this added, or taken away.
+    static func pick(_ kind: Kind, key: String, name: String, adding: Bool, in list: [ComparedItem]) -> [ComparedItem] {
+        let id = ComparedItem(kind: kind, key: key, name: name, slot: 0).id
+        if adding {
+            if list.contains(where: { $0.id == id }) {
+                return list.filter { $0.id != id }
+            }
+            var kept = Array(list.suffix(most - 1))
+            let used = Set(kept.map(\.slot))
+            kept.append(ComparedItem(kind: kind, key: key, name: name, slot: (0...).first { !used.contains($0) } ?? 0))
+            return kept
+        }
+        return list.count == 1 && list[0].id == id ? [] : [ComparedItem(kind: kind, key: key, name: name, slot: 0)]
     }
 }

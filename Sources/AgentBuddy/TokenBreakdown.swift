@@ -2,24 +2,27 @@ import AgentBuddyCore
 import SwiftUI
 
 /// Token Usage ▸ Sessions and projects: the period's tokens by session or by
-/// project. Open a project for its sessions, a session for each model's tokens
-/// and its jobs, and a job for each model's tokens and a link to its prompt.
+/// project. Click one for its bars beside the chart's, ⌃- or ⌘-click to add
+/// more, double-click a session to open it. ▸ opens a project for its sessions,
+/// a session for each model's tokens and its jobs, a job for its own.
 struct TokenBreakdown: View {
     @EnvironmentObject private var model: AppModel
     let jobs: [JobTokens]
     let loading: Bool
+    @Binding var compared: [ComparedItem]
     @State private var byProject: Bool
     /// The projects, sessions and jobs shown open.
-    @State private var open: Set<String>
+    @State private var open_: Set<String>
     /// How many rows each list shows, past its first few.
     @State private var showing: [String: Int] = [:]
 
     /// - Parameter open: rows shown open at first (for pictures).
-    init(jobs: [JobTokens], loading: Bool, byProject: Bool = false, open: Set<String> = []) {
+    init(jobs: [JobTokens], loading: Bool, compared: Binding<[ComparedItem]> = .constant([]), byProject: Bool = false, open: Set<String> = []) {
         self.jobs = jobs
         self.loading = loading
+        _compared = compared
         _byProject = State(initialValue: byProject)
-        _open = State(initialValue: open)
+        _open_ = State(initialValue: open)
     }
 
     var body: some View {
@@ -31,8 +34,8 @@ struct TokenBreakdown: View {
                         .uiFont(13, weight: .bold)
                         .foregroundStyle(Theme.text)
                     Text(byProject
-                         ? "Open a project for its sessions, a session for its jobs, a job for each model's tokens."
-                         : "Open a session for each model's tokens and its jobs, a job for its own.")
+                         ? "Click one to see its bars in the chart, \u{2303}-click to add more. \u{25B8} for its sessions and their jobs."
+                         : "Click one to see its bars in the chart, \u{2303}-click to add more, double-click to open it. \u{25B8} for its models and jobs.")
                         .uiFont(10.5)
                         .foregroundStyle(Theme.text3)
                 }
@@ -64,15 +67,17 @@ struct TokenBreakdown: View {
         let key = "project:\(project.id)"
         let sessions = project.sessions.count
         return VStack(alignment: .leading, spacing: 4) {
-            row(key, depth: 0, value: project.tokens.total, total: total,
-                title: project.source.map { "\(project.name) \u{00B7} on \($0)" } ?? project.name,
-                meta: "\(sessions) session\(sessions == 1 ? "" : "s") \u{00B7} \(project.jobCount) job\(project.jobCount == 1 ? "" : "s")") {
+            let name = project.source.map { "\(project.name) \u{00B7} on \($0)" } ?? project.name
+            row(key, depth: 0, value: project.tokens.total, total: total, title: name,
+                meta: "\(sessions) session\(sessions == 1 ? "" : "s") \u{00B7} \(project.jobCount) job\(project.jobCount == 1 ? "" : "s")",
+                picked: picked(.project, project.id), pick: { adding in pick(.project, project.id, name, adding) },
+                open: { toggle(key) }) {
                 Image(systemName: project.source == nil ? "folder" : "server.rack")
                     .uiFont(11)
                     .foregroundStyle(Theme.text3)
                     .frame(width: 18)
             }
-            if open.contains(key) {
+            if open_.contains(key) {
                 list(key, project.sessions, first: 8) { session in
                     sessionRow(session, total: total, depth: 1)
                 }
@@ -92,10 +97,12 @@ struct TokenBreakdown: View {
         }
         let meta = where_ + ["\(count) job\(count == 1 ? "" : "s")", Format.ago(session.last, now: model.now)]
         return VStack(alignment: .leading, spacing: 4) {
-            row(key, depth: depth, value: session.tokens.total, total: total, title: session.name, meta: meta.joined(separator: " \u{00B7} ")) {
+            row(key, depth: depth, value: session.tokens.total, total: total, title: session.name, meta: meta.joined(separator: " \u{00B7} "),
+                picked: picked(.session, session.id), pick: { adding in pick(.session, session.id, session.name, adding) },
+                open: { model.showWindow(session.windowKey, focus: nil, path: session.jobs.first.flatMap { model.jobUsage.logPath(of: $0) }) }) {
                 AgentMark(agent: session.agent, size: 18)
             }
-            if open.contains(key) {
+            if open_.contains(key) {
                 VStack(alignment: .leading, spacing: 6) {
                     details(session.usage, depth: depth) {
                         Button("Open its agent window") {
@@ -116,13 +123,15 @@ struct TokenBreakdown: View {
         let meta = [Format.ago(job.at, now: model.now), models.count == 1 ? models[0] : "\(models.count) models"]
         return VStack(alignment: .leading, spacing: 4) {
             row(key, depth: depth, value: job.tokens.total, total: total,
-                title: job.prompt.isEmpty ? (job.title ?? "A whole session") : job.prompt, meta: meta.joined(separator: " \u{00B7} ")) {
+                title: job.prompt.isEmpty ? (job.title ?? "A whole session") : job.prompt, meta: meta.joined(separator: " \u{00B7} "),
+                picked: nil, pick: { _ in toggle(key) },
+                open: { model.showWindow(job.windowKey, focus: job.turnID, path: model.jobUsage.logPath(of: job)) }) {
                 Image(systemName: job.wholeSession ? "rectangle.stack" : "text.bubble")
                     .uiFont(10.5)
                     .foregroundStyle(Theme.text3)
                     .frame(width: 18)
             }
-            if open.contains(key) {
+            if open_.contains(key) {
                 details(job.usage, depth: depth) {
                     Button(job.wholeSession ? "Open its agent window" : "Open its prompt") {
                         model.showWindow(job.windowKey, focus: job.turnID, path: model.jobUsage.logPath(of: job))
@@ -132,18 +141,28 @@ struct TokenBreakdown: View {
         }
     }
 
-    /// One row: open or not, its mark, name and what it holds, its tokens and share.
+    /// One row: ▸ to open it, its mark, name and what it holds, its tokens and share.
+    /// A click picks it (`adding` with ⌃ or ⌘ held), a double click opens it.
+    /// - Parameter picked: its colour in the chart, when it's picked.
     private func row<Mark: View>(_ key: String, depth: Int, value: Int, total: Int, title: String, meta: String,
+                                 picked: Color?, pick: @escaping (_ adding: Bool) -> Void, open: @escaping () -> Void,
                                  @ViewBuilder mark: () -> Mark) -> some View {
-        let isOpen = open.contains(key)
+        let isOpen = open_.contains(key)
         let mark = mark()
         return Hovering { hovered in
             HStack(spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .uiFont(9, weight: .semibold)
-                    .foregroundStyle(Theme.text3)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    .frame(width: 10)
+                Button {
+                    toggle(key)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .uiFont(9, weight: .semibold)
+                        .foregroundStyle(Theme.text3)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 16, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isOpen ? "Close it" : "Open it")
                 mark
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
@@ -156,6 +175,10 @@ struct TokenBreakdown: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                if let picked {
+                    RoundedRectangle(cornerRadius: 2).fill(picked).frame(width: 10, height: 10)
+                        .help("In the chart, in this colour")
+                }
                 Text(TokenStatistics.compact(value))
                     .uiFont(12, weight: .semibold, digits: true)
                     .foregroundStyle(Theme.text)
@@ -164,22 +187,37 @@ struct TokenBreakdown: View {
                     .foregroundStyle(Theme.text3)
                     .frame(width: 34, alignment: .trailing)
             }
-            .padding(.leading, CGFloat(depth) * 22 + 4)
+            .padding(.leading, CGFloat(depth) * 22)
             .padding(.trailing, 6)
-            .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovered ? Theme.fillHover : Color.clear))
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(picked != nil ? Theme.fillSelected : hovered ? Theme.fillHover : Color.clear))
             .contentShape(Rectangle())
+            .onTapGesture(count: 2, perform: open)
             .onTapGesture {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    if isOpen {
-                        open.remove(key)
-                    } else {
-                        open.insert(key)
-                    }
-                }
+                let held = NSEvent.modifierFlags
+                pick(held.contains(.control) || held.contains(.command))
             }
             .help("\(value.formatted()) tokens")
         }
+    }
+
+    private func toggle(_ key: String) {
+        withAnimation(.easeOut(duration: 0.15)) {
+            if open_.contains(key) {
+                open_.remove(key)
+            } else {
+                open_.insert(key)
+            }
+        }
+    }
+
+    private func picked(_ kind: ComparedItem.Kind, _ key: String) -> Color? {
+        compared.first { $0.kind == kind && $0.key == key }?.color
+    }
+
+    private func pick(_ kind: ComparedItem.Kind, _ key: String, _ name: String, _ adding: Bool) {
+        compared = ComparedItem.pick(kind, key: key, name: name, adding: adding, in: compared)
     }
 
     /// Each model's tokens, and a link to where they were used.
