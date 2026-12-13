@@ -15,19 +15,20 @@ extension Agent {
         self == .codex ? "Codex" : displayName
     }
 
-    /// The agent's colour in charts and legends: one step per appearance, checked
-    /// for colour-vision separation as a set, in `Agent.allCases`'s order (light:
-    /// #e58e6f #0a7f62 #7350d4 #e34948 #2a78d6 #eda100 #e87ba4 #008300; dark:
-    /// #e0704a #007153 #906ff8 #e66767 #3987e5 #c98500 #d55181 #008300). Text never
+    /// The agent's colour in charts, legends and cartoons: Copilot blue, DeepSeek
+    /// purple, apart in lightness so they stay apart side by side for colour-blind
+    /// eyes too; checked as a set, neighbours in `Agent.allCases`'s order (light:
+    /// #e58e6f #0a7f62 #1b93e0 #74339e #e34948 #eda100 #e87ba4 #008300; dark:
+    /// #e0704a #007153 #1f7dcf #c68bff #c33d55 #c98500 #d55181 #008300). Text never
     /// wears it; it marks bars and swatches, with each agent's number beside it.
     var chartColor: Color {
         let (light, dark): (UInt32, UInt32)
         switch self {
         case .claude: (light, dark) = (0xe58e6f, 0xe0704a)
         case .codex: (light, dark) = (0x0a7f62, 0x007153)
-        case .copilot: (light, dark) = (0x7350d4, 0x906ff8)
-        case .deepseek: (light, dark) = (0xe34948, 0xe66767)
-        case .gemini: (light, dark) = (0x2a78d6, 0x3987e5)
+        case .copilot: (light, dark) = (0x1b93e0, 0x1f7dcf)
+        case .deepseek: (light, dark) = (0x74339e, 0xc68bff)
+        case .gemini: (light, dark) = (0xe34948, 0xc33d55)
         case .opencode: (light, dark) = (0xeda100, 0xc98500)
         case .qwen: (light, dark) = (0xe87ba4, 0xd55181)
         case .cursor: (light, dark) = (0x008300, 0x008300)

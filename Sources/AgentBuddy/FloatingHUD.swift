@@ -72,16 +72,19 @@ struct FloatingHUDView: View {
                 .uiFont(9, weight: .semibold)
                 .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
+            // With the cartoons, an agent's numbers one above the other, so the panel's narrower.
+            let stacked = settings.cartoons && segment.values.count > 1
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 ForEach(Array(segment.values.enumerated()), id: \.offset) { _, value in
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         if let tag = value.tag {
                             Text(tag)
-                                .uiFont(10, weight: .semibold)
+                                .uiFont(stacked ? 9.5 : 10, weight: .semibold)
                                 .foregroundStyle(.secondary)
                         }
                         Text(value.text)
-                            .uiFont(15, weight: .semibold, digits: true)
+                            .uiFont(stacked ? 13 : 15, weight: .semibold, digits: true)
                             .foregroundColor(hudColor(value.severity))
                     }
                 }

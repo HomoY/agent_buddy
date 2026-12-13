@@ -139,9 +139,9 @@ struct AgentCartoon: View {
             var stem = Path()
             stem.move(to: point(0.5, 0.17 + bob))
             stem.addLine(to: point(0.5, 0.09 + bob))
-            context.stroke(stem, with: .color(ink), style: StrokeStyle(lineWidth: 0.035 * s, lineCap: .round))
+            context.stroke(stem, with: .color(shoe), style: StrokeStyle(lineWidth: 0.035 * s, lineCap: .round))
             context.fill(polygon([(0.47, 0.0), (0.47, 0.12), (0.51, 0.09), (0.55, 0.14), (0.57, 0.13), (0.53, 0.08), (0.58, 0.07)]
-                .map { ($0.0, $0.1 + bob) }), with: .color(ink))
+                .map { ($0.0, $0.1 + bob) }), with: .color(shoe))
         case .codex:
             context.fill(Path(roundedRect: rect(0.24, 0.30 + bob, 0.52, 0.36), cornerRadius: 0.08 * s), with: .color(.white.opacity(0.9)))
         case .copilot:
