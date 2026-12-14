@@ -142,3 +142,85 @@ func checkBackgroundWork() {
     }
     check(BackgroundWork.active(log: log.path) == nil, "all of it quiet for \(Int(WorkingRule.quiet / 60)) minutes: over")
 }
+
+/// Codex keeps its log open while the session is, and macOS reports a file's new lines only
+/// when its writer closes it: the watcher looks at the sizes itself. And a log opened partway
+/// through a turn whose start is megabytes back still counts as working.
+func checkWorkingHeldOpen() {
+    print("Agents at work, in logs held open")
+    let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ab-held-\(getpid())")
+    let day = root.appendingPathComponent("codex/sessions/2026/12/14")
+    try? FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func line(_ seconds: Double, _ type: String, _ payload: [String: Any]) -> Data {
+        Data((jsonLine(["timestamp": stamp(Date().addingTimeInterval(seconds)), "type": type, "payload": payload]) + "\n").utf8)
+    }
+    let meta = line(-300, "session_meta", ["id": "thread-1", "cwd": "/tmp/app", "source": "vscode"])
+    // Tool output a megabyte a line, quoting a turn's end as text (escaped, so not one).
+    let quoted = String(repeating: "x", count: 1 << 20) + "{\"type\":\"task_complete\"}"
+    let big = line(-100, "response_item", ["type": "custom_tool_call_output", "output": quoted])
+
+    // 1. Opened partway through: the turn began 2 MB back.
+    let partway = day.appendingPathComponent("rollout-2026-12-14T10-00-00-partway.jsonl")
+    var data = meta
+    data.append(line(-290, "event_msg", ["type": "task_started"]))
+    data.append(line(-290, "event_msg", ["type": "user_message", "message": "Review the paper"]))
+    data.append(big)
+    data.append(big)
+    data.append(line(-60, "response_item", ["type": "reasoning"]))
+    FileManager.default.createFile(atPath: partway.path, contents: data)
+    check(TranscriptWatcher.codexTurnStart(partway.path, before: UInt64(data.count) - 600_000).count == 2,
+          "the lines that began the turn, found megabytes back (its start and its prompt)")
+    // One whose last turn ended before the tail: nothing.
+    let ended = day.appendingPathComponent("rollout-2026-12-14T09-00-00-ended.jsonl")
+    var endedData = meta
+    endedData.append(line(-290, "event_msg", ["type": "task_started"]))
+    endedData.append(line(-200, "event_msg", ["type": "task_complete"]))
+    endedData.append(big)
+    endedData.append(big)
+    FileManager.default.createFile(atPath: ended.path, contents: endedData)
+    check(TranscriptWatcher.codexTurnStart(ended.path, before: UInt64(endedData.count) - 600_000).isEmpty,
+          "a turn that ended before: none (and a quoted end in tool output isn't one)")
+
+    let watcher = TranscriptWatcher(roots: .init(
+        claudeProjects: root.appendingPathComponent("claude"), codexSessions: root.appendingPathComponent("codex/sessions"),
+        codexIndex: nil, copilotSessions: root.appendingPathComponent("copilot")))
+    watcher.requireFreshEvents = false
+    func working() -> [WorkingSession] {
+        final class Box: @unchecked Sendable { var sessions: [WorkingSession] = [] }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        watcher.workingSessions { box.sessions = $0; done.signal() }
+        _ = done.wait(timeout: .now() + 5)
+        return box.sessions
+    }
+    func waitFor(_ seconds: Double, _ condition: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return condition()
+    }
+    watcher.start()
+    check(waitFor(3) { working().contains { $0.sessionID == "thread-1" && $0.task == "Review the paper" } },
+          "a log opened partway through a turn: working, on its prompt")
+
+    // 2. A log held open, as Codex does: its new lines are read all the same.
+    let held = day.appendingPathComponent("rollout-2026-12-14T11-00-00-held.jsonl")
+    let heldMeta = line(-10, "session_meta", ["id": "thread-2", "cwd": "/tmp/app", "source": "vscode"])
+    FileManager.default.createFile(atPath: held.path, contents: heldMeta)
+    guard let handle = try? FileHandle(forWritingTo: held) else {
+        check(false, "can write the held log")
+        return
+    }
+    _ = try? handle.seekToEnd()
+    func busy() -> Bool { working().contains { $0.sessionID == "thread-2" } }
+    _ = waitFor(1) { false }
+    try? handle.write(contentsOf: line(0, "event_msg", ["type": "task_started"]))
+    check(waitFor(5, busy), "a turn begun in a log its writer keeps open: working")
+    try? handle.write(contentsOf: line(1, "event_msg", ["type": "task_complete"]))
+    check(waitFor(5) { !busy() }, "and its end read too, still open")
+    try? handle.close()
+    watcher.stop()
+}

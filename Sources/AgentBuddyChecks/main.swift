@@ -5,6 +5,7 @@ import AgentBuddyCore
 //   swift run AgentBuddyChecks                 fixtures + a live FSEvents watcher test in a temp folder
 //   swift run AgentBuddyChecks --live          read your real Claude, ChatGPT (Codex) and Copilot limits
 //   swift run AgentBuddyChecks --replay FILE   run a real session log through its tracker, ignoring freshness
+//   swift run AgentBuddyChecks --replay-watch FILE HH:MM:SS   write a log bit by bit from that line time while a watcher reads it
 //   swift run AgentBuddyChecks --history FILE  the prompt tree of a session log, as the history window shows it
 //   swift run AgentBuddyChecks --codex-resets  ask codex-reset.com once for everyone's Codex resets
 
@@ -1101,6 +1102,75 @@ func liveStatistics() {
 
 // MARK: - Replay and live modes
 
+/// Writes a real session log into a scratch folder bit by bit, as its agent would, while a
+/// TranscriptWatcher reads it; prints each time the watcher's idea of "working" changes.
+/// `from` is the line time (UTC, "HH:MM:SS") where writing starts; earlier lines are there before watching.
+/// The file stays open while it's written, as Codex keeps its own; AB_REPLAY_CLOSE=1 closes it after each line.
+func replayWatch(_ path: String, from start: String) {
+    guard let data = FileManager.default.contents(atPath: path) else { print("Can't read \(path)"); exit(1) }
+    let lines = data.split(separator: 0x0A, omittingEmptySubsequences: false).map { Data($0) }
+    func stamp(_ line: Data) -> String {
+        guard let value = JSON.parse(line), let text = value["timestamp"].string, text.count >= 19 else { return "" }
+        return String(text.dropFirst(11).prefix(8))
+    }
+    let split = lines.firstIndex { stamp($0) >= start } ?? lines.count
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ab-replay-\(getpid())")
+    let sessions = root.appendingPathComponent("codex/sessions/2026/12/14")
+    try? FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: root.appendingPathComponent("claude"), withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: root.appendingPathComponent("copilot"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = sessions.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)
+    var head = Data()
+    for line in lines[..<split] { head.append(line); head.append(0x0A) }
+    FileManager.default.createFile(atPath: target.path, contents: head)
+    let watcher = TranscriptWatcher(roots: .init(
+        claudeProjects: root.appendingPathComponent("claude"), codexSessions: root.appendingPathComponent("codex/sessions"),
+        codexIndex: nil, copilotSessions: root.appendingPathComponent("copilot")))
+    watcher.requireFreshEvents = false
+    watcher.debugLog = { print("    watcher: \($0.prefix(140))") }
+    watcher.start()
+    Thread.sleep(forTimeInterval: 1.5)
+    func state() -> String {
+        let done = DispatchSemaphore(value: 0)
+        var answer = ""
+        watcher.workingSessions { sessions in
+            answer = sessions.isEmpty ? "not working" : sessions.map { "working since \($0.since)" }.joined(separator: ", ")
+            done.signal()
+        }
+        done.wait()
+        return answer
+    }
+    var last = state()
+    print("before writing (\(split) lines there, \(head.count) bytes): \(last)")
+    var handle = FileHandle(forWritingAtPath: target.path)!
+    handle.seekToEndOfFile()
+    let reopen = ProcessInfo.processInfo.environment["AB_REPLAY_CLOSE"] == "1"
+    for line in lines[split...] where !line.isEmpty {
+        if reopen {
+            handle.closeFile()
+            handle = FileHandle(forWritingAtPath: target.path)!
+            handle.seekToEndOfFile()
+        }
+        var piece = line + Data([0x0A])
+        while !piece.isEmpty {
+            let part = piece.prefix(65_536)
+            handle.write(part)
+            piece = piece.dropFirst(part.count)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        Thread.sleep(forTimeInterval: 0.06)
+        let now = state()
+        if now != last {
+            print("after line at \(stamp(line)) (\(line.count) bytes): \(now)")
+            last = now
+        }
+    }
+    Thread.sleep(forTimeInterval: 1)
+    print("at the end: \(state())")
+    watcher.stop()
+}
+
 func replay(_ path: String) {
     let tracker: SessionTracker
     if path.contains("/session-state/") || path.hasSuffix("events.jsonl") {
@@ -1490,6 +1560,8 @@ if arguments.first == "--stats" {
     }
 } else if arguments.first == "--codex-resets" {
     liveCodexResets()
+} else if arguments.first == "--replay-watch", arguments.count > 2 {
+    replayWatch(arguments[1], from: arguments[2])
 } else if arguments.first == "--replay", arguments.count > 1 {
     for path in arguments.dropFirst() {
         replay(path)
@@ -1525,6 +1597,7 @@ checkBackupSafety()
     checkJobTokens()
     checkTokenGroups()
     checkWorking()
+    checkWorkingHeldOpen()
     checkBackgroundWork()
     checkRemoteHistory()
     checkPromptSender()

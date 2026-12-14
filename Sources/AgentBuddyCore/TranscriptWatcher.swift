@@ -75,6 +75,8 @@ public final class TranscriptWatcher {
         /// When the log was made (on this Mac; nil for a server's): a turn that
         /// finished before is a copy of another session's (a branch of it).
         let created: Date?
+        /// When reading it last found new lines.
+        var lastGrowth: Date?
 
         init(path: String, tracker: SessionTracker, offset: UInt64, firstSeen: Date, created: Date? = nil) {
             self.path = path
@@ -90,6 +92,10 @@ public final class TranscriptWatcher {
     private var fixedRoots: Roots?
     private var roots: Roots?
     private var stream: FSEventStreamRef?
+    /// Looks at the logs' sizes every few seconds: macOS reports a file's new lines only when
+    /// its writer closes it, and Codex (and Copilot) keep theirs open as long as the session is.
+    private var poller: DispatchSourceTimer?
+    private var polls = 0
     private var files: [String: WatchedFile] = [:]
     private var emitted: [String] = []
     /// Codex thread names reported by each server.
@@ -103,6 +109,7 @@ public final class TranscriptWatcher {
     }
 
     deinit {
+        poller?.cancel()
         if let stream {
             FSEventStreamStop(stream)
             FSEventStreamInvalidate(stream)
@@ -111,9 +118,32 @@ public final class TranscriptWatcher {
     }
 
     public func start() {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.startStream()
             self.catchUp()
+            let poller = DispatchSource.makeTimerSource(queue: self.queue)
+            poller.schedule(deadline: .now() + Self.pollEvery, repeating: Self.pollEvery, leeway: .milliseconds(500))
+            poller.setEventHandler { [weak self] in self?.poll() }
+            poller.resume()
+            self.poller = poller
+        }
+    }
+
+    /// How often the logs' sizes are looked at.
+    static let pollEvery: TimeInterval = 2
+
+    /// Reads what the logs on this Mac gained since they were last read. Those in a turn,
+    /// or that grew in the last half hour, each time; the rest every 10th time (a session
+    /// left open for hours, then given a prompt).
+    private func poll() {
+        polls += 1
+        let everything = polls % 10 == 0
+        let recent = Date().addingTimeInterval(-30 * 60)
+        for file in Array(files.values) where file.source == nil {
+            if everything || file.workingSince != nil || (file.lastGrowth ?? file.firstSeen) > recent {
+                read(file)
+            }
         }
     }
 
@@ -130,6 +160,8 @@ public final class TranscriptWatcher {
 
     public func stop() {
         queue.sync {
+            poller?.cancel()
+            poller = nil
             guard let stream else { return }
             FSEventStreamStop(stream)
             FSEventStreamInvalidate(stream)
@@ -279,12 +311,23 @@ public final class TranscriptWatcher {
         default: return nil  // The others are watched by AgentLogWatcher.
         }
         let start = size > tailBytes ? size - tailBytes : 0
-        if start > 0, agent == .codex, let first = Self.firstLine(path) {
-            tracker.prime(firstLine: first)
+        var lead: [JSON] = []
+        if start > 0, agent == .codex {
+            if let first = Self.firstLine(path) {
+                tracker.prime(firstLine: first)
+            }
+            lead = Self.codexTurnStart(path, before: start)
         }
-        debugLog?("open \(agent.rawValue) \(URL(fileURLWithPath: path).lastPathComponent) size \(size) from \(start)")
+        debugLog?("open \(agent.rawValue) \(URL(fileURLWithPath: path).lastPathComponent) size \(size) from \(start)"
+            + (lead.isEmpty ? "" : ", in a turn begun before that"))
         let created = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey]))?.creationDate
-        return WatchedFile(path: path, tracker: tracker, offset: start, firstSeen: Date(), created: created)
+        let file = WatchedFile(path: path, tracker: tracker, offset: start, firstSeen: Date(), created: created)
+        for line in lead {
+            for action in tracker.consume(line) {
+                noteWork(action, in: file)
+            }
+        }
+        return file
     }
 
     private func read(_ file: WatchedFile) {
@@ -304,6 +347,7 @@ public final class TranscriptWatcher {
               let data = try? reader.read(upToCount: Int(size - file.offset)), !data.isEmpty
         else { return }
         file.offset += UInt64(data.count)
+        file.lastGrowth = Date()
         var chunk = file.remainder
         chunk.append(data)
         var lines = chunk.split(separator: 0x0A, omittingEmptySubsequences: false)
@@ -496,10 +540,64 @@ public final class TranscriptWatcher {
     }
 
     private static func size(_ path: String) -> UInt64? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              (attributes[.type] as? FileAttributeType) == .typeRegular
-        else { return nil }
-        return (attributes[.size] as? NSNumber)?.uint64Value
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return UInt64(info.st_size)
+    }
+
+    /// When a Codex turn is under way where reading a log starts: the lines that began it (its
+    /// start, up to its prompt), so it counts as working. The tail alone can miss them, with tool
+    /// output up to megabytes a line. Empty when the latest turn there ended, or none is found
+    /// in the 32 MB before. (Its markers are never escaped, as text quoted in a line would be.)
+    public static func codexTurnStart(_ path: String, before end: UInt64) -> [JSON] {
+        guard end > 0, let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        let markers = ["task_started", "task_complete", "turn_aborted"].map { Data("{\"type\":\"\($0)\"".utf8) }
+        let chunk: UInt64 = 1 << 20
+        let overlap = UInt64(markers.map(\.count).max() ?? 0)
+        var upTo = end
+        var scanned: UInt64 = 0
+        while upTo > 0, scanned < 32 << 20 {
+            let from = upTo > chunk ? upTo - chunk : 0
+            guard (try? handle.seek(toOffset: from)) != nil,
+                  let data = try? handle.read(upToCount: Int(min(upTo + overlap, end) - from)), !data.isEmpty
+            else { return [] }
+            // The latest marker in this piece.
+            var latest: (at: Int, started: Bool)?
+            for (index, marker) in markers.enumerated() {
+                if let found = data.range(of: marker, options: .backwards), found.lowerBound >= latest?.at ?? -1 {
+                    latest = (found.lowerBound, index == 0)
+                }
+            }
+            if let latest {
+                guard latest.started else { return [] }
+                let at = from + UInt64(latest.at - data.startIndex)
+                return linesFromTurnStart(handle, near: at, before: end)
+            }
+            scanned += upTo - from
+            upTo = from
+        }
+        return []
+    }
+
+    /// The line holding byte `at`, and those after it up to the turn's prompt (64 KB at most, before `end`).
+    private static func linesFromTurnStart(_ handle: FileHandle, near at: UInt64, before end: UInt64) -> [JSON] {
+        let back: UInt64 = 64 * 1024
+        let from = at > back ? at - back : 0
+        guard (try? handle.seek(toOffset: from)) != nil,
+              let data = try? handle.read(upToCount: Int(min(at + back, end) - from)), !data.isEmpty
+        else { return [] }
+        let offset = data.startIndex + Int(at - from)
+        let lineStart = data[..<offset].lastIndex(of: 0x0A).map { $0 + 1 } ?? (from == 0 ? data.startIndex : offset)
+        var lines: [JSON] = []
+        // Whole lines only: the last piece may be cut off.
+        for line in data[lineStart...].split(separator: 0x0A, omittingEmptySubsequences: false).dropLast() {
+            guard let value = JSON.parse(Data(line)) else { continue }
+            lines.append(value)
+            if lines.count == 1, value["payload"]["type"].string != "task_started" { return [] }
+            if value["payload"]["type"].string == "user_message" { break }
+        }
+        return lines
     }
 
     private static func firstLine(_ path: String) -> JSON? {
