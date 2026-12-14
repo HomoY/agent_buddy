@@ -24,7 +24,7 @@ public enum BackgroundWork {
 
     /// What's still going for the session whose log this is; nil, nothing. A
     /// workflow run is going until Claude Code writes its result
-    /// (`<session>/workflows/<run>.json`); a background agent until its
+    /// (`<session>/workflows/<run>.json`), and again when it's resumed; a background agent until its
     /// `.meta.json` says it's finished. Either quiet for `quiet` counts as over:
     /// Claude Code may have quit without saying.
     public static func active(log: String, now: Date = Date(), quiet: TimeInterval = WorkingRule.quiet) -> Active? {
@@ -63,11 +63,19 @@ public enum BackgroundWork {
         let runs = (subagents as NSString).appendingPathComponent("workflows")
         let results = (session as NSString).appendingPathComponent("workflows")
         for run in (try? manager.contentsOfDirectory(atPath: runs)) ?? [] where run.hasPrefix("wf_") {
-            guard !manager.fileExists(atPath: (results as NSString).appendingPathComponent("\(run).json")) else { continue }
+            let ended = times((results as NSString).appendingPathComponent("\(run).json"))?.wrote
             let folder = (runs as NSString).appendingPathComponent(run)
             let files = ((try? manager.contentsOfDirectory(atPath: folder)) ?? []).compactMap { times((folder as NSString).appendingPathComponent($0)) }
             guard let wrote = files.map(\.wrote).max(), now.timeIntervalSince(wrote) < quiet else { continue }
-            let began = (times(folder)?.began ?? files.map(\.began).min()) ?? wrote
+            // A run stopped, then resumed, keeps its id and folder: it's going again once its
+            // folder's written after its result, till the result's written anew.
+            var began = (times(folder)?.began ?? files.map(\.began).min()) ?? wrote
+            if let ended {
+                guard wrote > ended.addingTimeInterval(2) else { continue }
+                // Since the first file made after it ended (else the first written after).
+                began = files.filter { $0.began > ended }.map(\.began).min()
+                    ?? files.filter { $0.wrote > ended }.map(\.wrote).min() ?? wrote
+            }
             workflows.append(name(of: run, in: results))
             note(began: began, wrote: wrote)
         }

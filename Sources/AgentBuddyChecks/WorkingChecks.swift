@@ -135,6 +135,16 @@ func checkBackgroundWork() {
         check(Date().timeIntervalSince(active.lastWrite) < 10, "when it last wrote: the newest of them")
     }
 
+    // A run stopped hours ago (its result written), then resumed: Claude Code keeps its id and folder.
+    write("{\"status\":\"killed\"}", session.appendingPathComponent("workflows/wf_run3.json"), ago: 3 * 3600)
+    write("{}\n", runs.appendingPathComponent("wf_run3/agent-d1.jsonl"), ago: 4 * 3600)
+    write("{}\n", runs.appendingPathComponent("wf_run3/agent-d2.jsonl"), ago: 20)
+    active = BackgroundWork.active(log: log.path)
+    check(active?.workflows.contains("wf_run3") == true, "a run resumed after its result was written: going again: \(active?.workflows ?? [])")
+    write("{\"status\":\"completed\"}", session.appendingPathComponent("workflows/wf_run3.json"))
+    active = BackgroundWork.active(log: log.path)
+    check(active?.workflows.contains("wf_run3") == false, "and over when its result's written anew")
+
     // Quiet too long: Claude Code may have quit without saying.
     try? manager.setAttributes([.modificationDate: Date().addingTimeInterval(-WorkingRule.quiet - 60)], ofItemAtPath: subagents.appendingPathComponent("agent-a1.jsonl").path)
     for name in ["journal.jsonl", "agent-b1.jsonl"] {
