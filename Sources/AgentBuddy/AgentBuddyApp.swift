@@ -338,6 +338,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Chosen in an agent window's Tabs menu: kept in Settings.
         sessionWindows.tabs.onChange = { [weak settings] tabs in settings?.windowTabs = tabs }
         WindowsHotKey.shared.pressed = { [weak self] in self?.sessionWindows.summon() }
+        // The agent windows open when Agent Buddy last quit (an update, a restart) open again.
+        sessionWindows.remembersOpen = true
+        let wereOpen = settings.reopenWindows ? SessionDetailsController.remembered() : []
+        if !wereOpen.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak model] in
+                self?.sessionWindows.reopen(wereOpen) { key, path in model?.showWindow(key, path: path) }
+            }
+        }
         // @Published sends the new value before it's stored; use the values it sends.
         layoutWatch = settings.$menuBarStyle.combineLatest(settings.$showFloatingPanel)
             .dropFirst()
@@ -354,6 +362,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // First, before anything closes: the agent windows open now, to open again.
+        sessionWindows.rememberOpen(quitting: true)
         model?.stopStreams()
         // Sleep on again, if agents were kept working with the lid closed; your lock screen message back.
         model?.quitting()

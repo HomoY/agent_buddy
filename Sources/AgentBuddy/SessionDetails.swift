@@ -1659,6 +1659,7 @@ final class SessionDetailsController {
                 self?.windows[key]?.details.stop()
                 self?.windows[key] = nil
                 self?.tabMenus[key] = nil
+                self?.rememberOpen()
                 SelectionWatcher.shared.release()
                 // A session moved here ends with its window (once its turn is done).
                 SessionKeeper.shared.windowClosed(key)
@@ -1673,6 +1674,7 @@ final class SessionDetailsController {
         SessionKeeper.shared.windowOpened(key)
         details.start()
         present(window)
+        rememberOpen()
     }
 
     /// The agent window `window` is, if it is one.
@@ -1787,12 +1789,118 @@ final class SessionDetailsController {
             window.orderBack(nil)
             return
         }
+        // Reopened as Agent Buddy opens: shown, without taking you from what you're in.
+        if reopening {
+            window.orderFront(nil)
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
     /// For the self-test: windows open off screen and don't take focus.
     var offscreen = false
+
+    // MARK: Open again when Agent Buddy opens
+
+    /// An agent window open when Agent Buddy quit: its session, where it was,
+    /// and which of the others it shared tabs with.
+    struct Remembered: Codable, Equatable {
+        var key: String
+        var path: String?
+        /// x, y, width, height.
+        var frame: [Double]?
+        /// The same number for windows that were tabs of one window.
+        var group: Int?
+    }
+
+    /// Where the open windows are kept (Agent Buddy's own windows; a self-test's aren't).
+    static let rememberKey = "windows.reopen"
+    /// Whether this controller keeps its open windows in UserDefaults: the app's, not a self-test's.
+    var remembersOpen = false
+    /// Set once Agent Buddy is quitting: windows closing then aren't windows you closed.
+    private var quitting = false
+    private var reopening = false
+
+    /// The open agent windows, front to back; a new session's that has none yet left out.
+    func openWindows() -> [Remembered] {
+        let stacked = NSApp.orderedWindows
+        let open = windows.values.filter { !($0.details.fresh != nil && $0.details.history == nil) }
+            .sorted { first, second in
+                let a = stacked.firstIndex { $0 === first.window } ?? Int.max
+                let b = stacked.firstIndex { $0 === second.window } ?? Int.max
+                return a != b ? a < b : first.details.key < second.details.key
+            }
+        var groups: [ObjectIdentifier: Int] = [:]
+        return open.map { entry in
+            let window = entry.window
+            var group: Int?
+            if (window.tabbedWindows?.count ?? 1) > 1, let tabs = window.tabGroup {
+                let id = ObjectIdentifier(tabs)
+                group = groups[id] ?? groups.count
+                groups[id] = group
+            }
+            let frame = window.frame
+            return Remembered(key: entry.details.key, path: entry.details.info.path,
+                              frame: [frame.minX, frame.minY, frame.width, frame.height], group: group)
+        }
+    }
+
+    /// Keeps the open windows, as they open and close, and as Agent Buddy quits.
+    func rememberOpen(quitting last: Bool = false) {
+        guard remembersOpen, !quitting else { return }
+        let open = openWindows()
+        if let data = try? JSONEncoder().encode(open), let text = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(text, forKey: Self.rememberKey)
+        }
+        if last {
+            quitting = true
+            if !open.isEmpty {
+                Diagnostics.log("quitting with \(open.count) agent window\(open.count == 1 ? "" : "s") open: they open again with Agent Buddy")
+            }
+        }
+    }
+
+    /// What was kept, if any.
+    static func remembered() -> [Remembered] {
+        guard let text = UserDefaults.standard.string(forKey: rememberKey), let data = text.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([Remembered].self, from: data)) ?? []
+    }
+
+    /// Opens the windows that were open, back to front, where they were (if
+    /// that's on a screen now), tabs together as they were. `open` opens one
+    /// by its key, as a reminder would.
+    func reopen(_ saved: [Remembered], open: (String, String?) -> Void) {
+        guard !saved.isEmpty else { return }
+        let tabbing = tabs.openAsTabs
+        tabs.openAsTabs = false
+        reopening = !offscreen
+        defer {
+            tabs.openAsTabs = tabbing
+            reopening = false
+        }
+        var firstOfGroup: [Int: NSWindow] = [:]
+        var opened = 0
+        for one in saved.reversed() {
+            open(one.key, one.path)
+            guard let window = windows[one.key]?.window else { continue }
+            opened += 1
+            if let frame = one.frame, frame.count == 4 {
+                let place = NSRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3])
+                if offscreen || NSScreen.screens.contains(where: { $0.visibleFrame.intersects(place) }) {
+                    window.setFrame(place, display: false)
+                }
+            }
+            if let group = one.group {
+                if let first = firstOfGroup[group] {
+                    first.addTabbedWindow(window, ordered: .above)
+                } else {
+                    firstOfGroup[group] = window
+                }
+            }
+        }
+        Diagnostics.log("opened \(opened) of \(saved.count) agent window\(saved.count == 1 ? "" : "s") that were open when Agent Buddy quit")
+    }
 
     /// What the shortcut did.
     enum Summoned: Equatable { case nothing, brought, putAway }

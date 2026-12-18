@@ -547,6 +547,37 @@ enum HistorySelfTest {
         controller.show(key: otherKey, info: WindowInfo(title: "Another session", project: nil, path: path, finished: []))
         if let other = controller.open(otherKey) {
             let room = NSRect(x: -20_000, y: -20_000, width: 2400, height: 1400)
+            settleTabs()
+            // Open again when Agent Buddy opens: what's kept, and a new controller opening it.
+            let keptBefore = UserDefaults.standard.string(forKey: SessionDetailsController.rememberKey)
+            controller.mergeAll(into: open.window)
+            settleTabs()
+            let saved = controller.openWindows()
+            check(saved.count == 2 && Set(saved.map(\.key)) == [key, otherKey] && saved.allSatisfy { $0.path == path && $0.frame?.count == 4 }
+                  && saved[0].group != nil && saved[0].group == saved[1].group,
+                  "the open windows kept: each session, its log, where it was, the two as tabs of one: \(saved.map { "\($0.key.suffix(12)) \($0.group.map(String.init) ?? "-")" })")
+            controller.rememberOpen()
+            check(UserDefaults.standard.string(forKey: SessionDetailsController.rememberKey) == keptBefore,
+                  "a self-test's windows aren't kept for Agent Buddy to open")
+            let again = SessionDetailsController()
+            again.offscreen = true
+            var asked: [String] = []
+            again.reopen(saved) { key, path in
+                asked.append(key)
+                again.show(key: key, info: WindowInfo(title: nil, project: nil, path: path, finished: []))
+            }
+            settleTabs()
+            if let first = again.open(key), let second = again.open(otherKey) {
+                check(asked == saved.reversed().map(\.key) && (first.window.tabbedWindows ?? []).contains(second.window),
+                      "opened again, back to front, as tabs of one window again")
+                first.window.close()
+                second.window.close()
+                settleTabs()
+            } else {
+                check(false, "both open again: \(asked)")
+            }
+            other.window.moveTabToNewWindow(nil)
+            settleTabs()
             other.window.orderFront(nil)
             let first = controller.summon(room: room)
             let places = WindowPlacement.rightAligned([other.window.frame.size, open.window.frame.size], in: room)

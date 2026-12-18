@@ -105,6 +105,8 @@ final class AppSettings: ObservableObject {
     @Published var windowOpacity: Double { didSet { defaults.set(windowOpacity, forKey: "display.windowOpacity") } }
     /// Agent windows opened as tabs of one window.
     @Published var windowTabs: Bool { didSet { defaults.set(windowTabs, forKey: "display.windowTabs") } }
+    /// Agent windows open when Agent Buddy quits open again when it does.
+    @Published var reopenWindows: Bool { didSet { defaults.set(reopenWindows, forKey: "windows.reopenOnLaunch") } }
     /// The keys that bring every agent window to the pointer's screen, against its right edge.
     @Published var windowsShortcut: WindowsShortcut { didSet { defaults.set(windowsShortcut.rawValue, forKey: "windows.shortcut") } }
     /// Each agent as a cartoon in the floating panel, running while it works.
@@ -163,7 +165,7 @@ final class AppSettings: ObservableObject {
             "awake.enabled": false,
             "codex.resets": true, "notify.codexResets": false,
             "selection.context": true, "selection.vscodeExtension": true,
-            "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, "display.cartoons": false, FrostedGlass.key: true,
+            "display.floatingOpacity": 1.0, "display.windowOpacity": 1.0, "display.windowTabs": false, "windows.reopenOnLaunch": true, "display.cartoons": false, FrostedGlass.key: true,
         ])
         refreshMinutes = max(1, defaults.integer(forKey: "refreshMinutes"))
         checkUpdates = defaults.bool(forKey: "updates.check")
@@ -192,6 +194,7 @@ final class AppSettings: ObservableObject {
         floatingOpacity = min(1, max(0.4, defaults.double(forKey: "display.floatingOpacity")))
         windowOpacity = min(1, max(0.4, defaults.double(forKey: "display.windowOpacity")))
         windowTabs = defaults.bool(forKey: "display.windowTabs")
+        reopenWindows = defaults.bool(forKey: "windows.reopenOnLaunch")
         windowsShortcut = WindowsShortcut(rawValue: defaults.string(forKey: "windows.shortcut") ?? "") ?? .controlOptionA
         cartoons = defaults.bool(forKey: "display.cartoons")
         windowGlass = defaults.bool(forKey: FrostedGlass.key)
