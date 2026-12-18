@@ -30,16 +30,19 @@
     }
   }
 
-  // A formula on lines of its own.
+  // A formula on lines of its own: $$ or \[ starting a line, and its close
+  // ending one, with no other formula between ("$$a$$ and $$b$$" is a line
+  // of text with two formulas in it, not one formula from a to b).
   const mathBlock = {
     name: "mathBlock",
     level: "block",
+    // (Where a paragraph may stop for one: a later line that starts with it.)
     start(src) {
-      const index = src.search(/\$\$|\\\[/);
-      return index < 0 ? undefined : index;
+      const found = /\n[ \t]*(?:\$\$|\\\[)/.exec(src);
+      return found ? found.index + 1 : undefined;
     },
     tokenizer(src) {
-      const match = /^\$\$([\s\S]+?)\$\$[ \t]*(?:\n|$)/.exec(src) || /^\\\[([\s\S]+?)\\\][ \t]*(?:\n|$)/.exec(src);
+      const match = /^\$\$((?:(?!\$\$)[\s\S])+?)\$\$[ \t]*(?:\n|$)/.exec(src) || /^\\\[((?:(?!\\\])[\s\S])+?)\\\][ \t]*(?:\n|$)/.exec(src);
       if (match) {
         return { type: "mathBlock", raw: match[0], text: match[1].trim() };
       }
@@ -50,6 +53,8 @@
   };
 
   // A formula within a line; $…$ only when it doesn't look like money ("$5 and $10").
+  // $$…$$ in a line of text sits in the line, as Claude's own apps draw it
+  // ("tag it $$+1$$ if $$W>0$$"); only \[…\] there is set on a line of its own.
   const mathInline = {
     name: "mathInline",
     level: "inline",
@@ -59,7 +64,7 @@
     },
     tokenizer(src) {
       let match = /^\$\$([\s\S]+?)\$\$/.exec(src);
-      if (match) return { type: "mathInline", raw: match[0], text: match[1].trim(), display: true };
+      if (match) return { type: "mathInline", raw: match[0], text: match[1].trim(), display: false };
       match = /^\\\[([\s\S]+?)\\\]/.exec(src);
       if (match) return { type: "mathInline", raw: match[0], text: match[1].trim(), display: true };
       match = /^\\\(([\s\S]+?)\\\)/.exec(src);
@@ -248,8 +253,12 @@
           fence = opensCode[1];
         } else if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
           const close = trimmed.startsWith("$$") ? "$$" : "\\]";
-          if (out.length && out[out.length - 1].trim() !== "") out.push("");
-          if (!trimmed.slice(2).includes(close)) closing = close;
+          const end = trimmed.indexOf(close, 2);
+          // Only a formula on lines of its own; "$$W$$ is…" is a line of text.
+          if (end < 0 || trimmed.slice(end + close.length).trim() === "") {
+            if (out.length && out[out.length - 1].trim() !== "") out.push("");
+            if (end < 0) closing = close;
+          }
         }
       }
       out.push(line);

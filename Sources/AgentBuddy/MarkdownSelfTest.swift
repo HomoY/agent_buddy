@@ -149,6 +149,32 @@ enum MarkdownSelfTest {
                 check(shown == 1 && errors == 0, "a display formula \(name): drawn (\(shown) drawn, \(errors) errors)")
             }
 
+            print("Formulas in a line of text, as Claude writes them ($$…$$ in a sentence)")
+            let inText = #"""
+            You do not sample $$W$$ itself. You sample $$|W|,$$ and note the sign of $$W$$ at each point.
+
+            1. Compute $$\lVert W\rVert_1=\sum_u|W(u)|.$$
+            2. Make the table $$p(u)=|W(u)|/\lVert W\rVert_1.$$ This is a normal distribution.
+            3. Tag each point $$+1$$ if $$W(u)>0$$ and $$-1$$ if $$W(u)<0.$$
+
+            | Point | $$W$$ |
+            |---|---|
+            | origin | $$-\tfrac13$$ |
+            """#
+            let sentence = await MarkdownProbe.render(inText, counting: [".katex", ".katex-display", ".katex-error"],
+                                                      asking: "document.querySelector('#answer p').textContent")
+            let inLine = sentence?.counts[".katex"] ?? -1, apart = sentence?.counts[".katex-display"] ?? -1
+            let wrong = sentence?.counts[".katex-error"] ?? -1
+            check(inLine == 11 && apart == 0 && wrong == 0,
+                  "each $$…$$ in a sentence, a list or a table sits in its line: \(inLine) formulas, \(apart) set apart, \(wrong) errors")
+            let sentenceText = (sentence?.answer ?? nil) ?? ""
+            check(sentenceText.hasPrefix("You do not sample W") && sentenceText.contains("itself"),
+                  "the sentence stays whole around its formulas: \(String(sentenceText.prefix(40)).debugDescription)")
+            let twoInOne = await MarkdownProbe.render("$$a$$ and $$b$$ are both small.\n\nThen\n$$a+b$$\nis too.",
+                                                      counting: [".katex", ".katex-display", ".katex-error"])
+            check(twoInOne?.counts[".katex"] == 3 && twoInOne?.counts[".katex-display"] == 1 && twoInOne?.counts[".katex-error"] == 0,
+                  "a line starting $$a$$ and … is text with formulas; $$a+b$$ on a line of its own is set apart: \(twoInOne?.counts ?? [:])")
+
             print("Searching an answer: the words marked where they show")
             let marked = await MarkdownProbe.render(sample, counting: [], asking: "String(highlightSearch('GENERATOR', false)) + ' ' + String(CSS.highlights.get('search').size)")
             check(marked?.answer == "2 2", "each place the words show is marked, whatever their case: \(marked?.answer ?? "nothing")")
