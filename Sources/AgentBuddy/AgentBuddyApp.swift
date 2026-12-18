@@ -328,6 +328,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.$floatingOpacity.sink { [weak floating] opacity in Task { @MainActor in floating?.panel.alphaValue = opacity } },
             settings.$windowOpacity.sink { [weak self] opacity in Task { @MainActor in self?.sessionWindows.opacity = opacity } },
             settings.$windowTabs.sink { [weak self] tabs in Task { @MainActor in self?.sessionWindows.tabs.openAsTabs = tabs } },
+            // ⌃⌥A or as chosen: every agent window to the pointer's screen.
+            settings.$windowsShortcut.sink { shortcut in Task { @MainActor in WindowsHotKey.shared.register(shortcut) } },
             settings.$windowGlass.sink { [weak self] glass in Task { @MainActor in self?.sessionWindows.glass = glass } },
             settings.$connectOnOpen.sink { [weak self] connect in Task { @MainActor in self?.sessionWindows.connectOnOpen = connect } },
             // The agent windows' signal: Agent Buddy's own connection to each server.
@@ -335,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]
         // Chosen in an agent window's Tabs menu: kept in Settings.
         sessionWindows.tabs.onChange = { [weak settings] tabs in settings?.windowTabs = tabs }
+        WindowsHotKey.shared.pressed = { [weak self] in self?.sessionWindows.summon() }
         // @Published sends the new value before it's stored; use the values it sends.
         layoutWatch = settings.$menuBarStyle.combineLatest(settings.$showFloatingPanel)
             .dropFirst()

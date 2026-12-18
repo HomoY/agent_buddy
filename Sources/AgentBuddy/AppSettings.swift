@@ -105,6 +105,8 @@ final class AppSettings: ObservableObject {
     @Published var windowOpacity: Double { didSet { defaults.set(windowOpacity, forKey: "display.windowOpacity") } }
     /// Agent windows opened as tabs of one window.
     @Published var windowTabs: Bool { didSet { defaults.set(windowTabs, forKey: "display.windowTabs") } }
+    /// The keys that bring every agent window to the pointer's screen, against its right edge.
+    @Published var windowsShortcut: WindowsShortcut { didSet { defaults.set(windowsShortcut.rawValue, forKey: "windows.shortcut") } }
     /// Each agent as a cartoon in the floating panel, running while it works.
     @Published var cartoons: Bool { didSet { defaults.set(cartoons, forKey: "display.cartoons") } }
     /// Agent windows as frosted glass: what's behind them shows through, blurred.
@@ -190,6 +192,7 @@ final class AppSettings: ObservableObject {
         floatingOpacity = min(1, max(0.4, defaults.double(forKey: "display.floatingOpacity")))
         windowOpacity = min(1, max(0.4, defaults.double(forKey: "display.windowOpacity")))
         windowTabs = defaults.bool(forKey: "display.windowTabs")
+        windowsShortcut = WindowsShortcut(rawValue: defaults.string(forKey: "windows.shortcut") ?? "") ?? .controlOptionA
         cartoons = defaults.bool(forKey: "display.cartoons")
         windowGlass = defaults.bool(forKey: FrostedGlass.key)
         // The earlier "Show usage in" setting, if it was ever changed, carries over.

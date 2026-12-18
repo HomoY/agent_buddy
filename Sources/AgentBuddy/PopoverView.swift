@@ -995,6 +995,7 @@ struct SettingsPage: View {
         group("Agent windows", note: "The agent stays open in the background, here or on its server, and reconnects if the connection drops; each window keeps its agent running while it's open. Closing the window disconnects it. A Codex thread open in another program is left to it.") {
             Toggle("Connect to the session when its window opens", isOn: $settings.connectOnOpen)
                 .help("Opening an agent window moves its Claude Code or Codex session here, so what you send goes straight into the running agent")
+            WindowsShortcutRow(settings: settings, hotKey: WindowsHotKey.shared)
         }
         group("Keep agents working") {
             WhileWorkingSettings()

@@ -1794,6 +1794,90 @@ final class SessionDetailsController {
     /// For the self-test: windows open off screen and don't take focus.
     var offscreen = false
 
+    /// What the shortcut did.
+    enum Summoned: Equatable { case nothing, brought, putAway }
+
+    /// Where the shortcut last put each window (one per tab group), the one in front first.
+    private var summoned: [(window: NSWindow, frame: NSRect)] = []
+    /// Where it meant to put them, for the self-test (off screen, macOS keeps
+    /// windows where they are, on a screen).
+    private(set) var aimed: [(window: NSWindow, frame: NSRect)] = []
+
+    /// The shortcut (Settings › General): every open agent window to the screen
+    /// the pointer is on, against its right edge, the one used last in front and
+    /// each behind it a step to the left. Pressed again while they're still
+    /// there, in front, Agent Buddy hides, as ⌘H does (tabs stay as they are);
+    /// the next press brings them back. A tab group moves as one window.
+    /// `room` is for the self-test: where to put them, instead of the pointer's screen.
+    @discardableResult
+    func summon(room given: NSRect? = nil) -> Summoned {
+        let all = windows.values.map(\.window)
+        guard !all.isEmpty else { return .nothing }
+        // Front to back: as they're stacked now; those hidden or minimized, as last put away.
+        let stacked = NSApp.orderedWindows.filter(\.isVisible)
+        let before = summoned.map(\.window)
+        func rank(_ window: NSWindow) -> Int {
+            let members = window.tabbedWindows ?? [window]
+            if let at = stacked.firstIndex(where: { shown in members.contains { $0 === shown } }) { return at }
+            if let at = before.firstIndex(where: { put in members.contains { $0 === put } }) { return 10_000 + at }
+            return 20_000
+        }
+        var groups: [NSWindow] = []
+        for window in all {
+            let front = window.tabGroup?.selectedWindow ?? window
+            if !groups.contains(where: { $0 === front || ($0.tabbedWindows ?? []).contains { $0 === front } }) {
+                groups.append(front)
+            }
+        }
+        groups.sort { rank($0) < rank($1) }
+        let room = given ?? Self.pointerScreen().visibleFrame
+        let active = offscreen || (NSApp.isActive && !NSApp.isHidden)
+        // Still where they were put, in front: away.
+        if active, summoned.count == groups.count,
+           zip(summoned, groups).allSatisfy({ put, window in
+               put.window === window && window.isVisible && !window.isMiniaturized && WindowPlacement.same(window.frame, put.frame)
+           }),
+           offscreen || groups.contains(where: { $0.isKeyWindow }) {
+            // In the order they're in now, to come back in.
+            summoned = groups.map { ($0, $0.frame) }
+            if offscreen {
+                groups.forEach { $0.orderOut(nil) }
+            } else {
+                NSApp.hide(nil)
+            }
+            Diagnostics.log("shortcut: put \(groups.count) agent window\(groups.count == 1 ? "" : "s") away")
+            return .putAway
+        }
+        let places = WindowPlacement.rightAligned(groups.map(\.frame.size), in: room)
+        aimed = Array(zip(groups, places))
+        if !offscreen {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        // Back first, so the one used last ends in front.
+        for (window, place) in zip(groups, places).reversed() {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            if offscreen {
+                if !window.isVisible {
+                    window.orderBack(nil)
+                }
+            } else {
+                window.setFrame(place, display: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        summoned = groups.map { ($0, $0.frame) }
+        Diagnostics.log("shortcut: brought \(groups.count) agent window\(groups.count == 1 ? "" : "s") to the pointer's screen")
+        return .brought
+    }
+
+    /// The screen the pointer is on.
+    static func pointerScreen() -> NSScreen {
+        let pointer = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
     /// The open window and its details, for the self-test.
     func open(_ key: String) -> (window: NSWindow, details: SessionDetails)? {
         windows[key]

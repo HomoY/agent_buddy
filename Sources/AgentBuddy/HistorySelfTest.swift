@@ -542,6 +542,30 @@ enum HistorySelfTest {
         }
         controller.tabs.openAsTabs = false
         check(controller.open(otherKey) == nil && (open.window.tabbedWindows?.count ?? 1) == 1, "a tab closed: the window goes on with the rest")
+        // The shortcut (⌃⌥A): every agent window to the pointer's screen, against
+        // its right edge; again, away; again, back. Here a room off screen.
+        controller.show(key: otherKey, info: WindowInfo(title: "Another session", project: nil, path: path, finished: []))
+        if let other = controller.open(otherKey) {
+            let room = NSRect(x: -20_000, y: -20_000, width: 2400, height: 1400)
+            other.window.orderFront(nil)
+            let first = controller.summon(room: room)
+            let places = WindowPlacement.rightAligned([other.window.frame.size, open.window.frame.size], in: room)
+            let aimed = controller.aimed
+            check(first == .brought && aimed.count == 2 && aimed[0].window === other.window && aimed[1].window === open.window
+                  && aimed[0].frame == places[0] && aimed[1].frame == places[1] && places[0].maxX == room.maxX - 12 && places[1].minX == places[0].minX - 28,
+                  "the shortcut: both to the screen, the one used last against its right edge, the other a step left behind: \(aimed.map(\.frame))")
+            let second = controller.summon(room: room)
+            check(second == .putAway && !other.window.isVisible && !open.window.isVisible, "pressed again while they're there: put away")
+            let third = controller.summon(room: room)
+            check(third == .brought && other.window.isVisible && open.window.isVisible && controller.aimed.first?.window === other.window,
+                  "and again: back, in the same order")
+            other.window.setFrameOrigin(NSPoint(x: other.window.frame.minX + 300, y: other.window.frame.minY + 100))
+            check(controller.summon(room: room) == .brought, "one moved since: the shortcut puts them back in place, rather than away")
+            other.window.close()
+            settleTabs()
+        } else {
+            check(false, "a second agent window opens, for the shortcut")
+        }
         // The key goes from the Edit menu to the window's first responder; off
         // screen, Agent Buddy isn't the active app, so the two halves are checked.
         MainMenu.install()

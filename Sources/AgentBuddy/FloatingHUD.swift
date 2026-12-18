@@ -229,6 +229,8 @@ final class FloatingHUDController: NSObject {
         panel.hasShadow = true
         panel.isMovable = false
         panel.hidesOnDeactivate = false
+        // Stays when Agent Buddy hides (⌘H, or the agent windows' shortcut).
+        panel.canHide = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false
         panel.contentView = dragView
