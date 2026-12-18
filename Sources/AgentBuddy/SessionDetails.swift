@@ -1900,6 +1900,8 @@ final class SessionDetailsController {
             }
         }
         Diagnostics.log("opened \(opened) of \(saved.count) agent window\(saved.count == 1 ? "" : "s") that were open when Agent Buddy quit")
+        // Kept again now they're where they were (each was kept as it opened, before it moved there).
+        rememberOpen()
     }
 
     /// What the shortcut did.
