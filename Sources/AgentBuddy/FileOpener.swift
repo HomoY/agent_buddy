@@ -30,8 +30,18 @@ enum FileOpener {
             ? [mention.resolved(in: folders.first, home: NSHomeDirectory())]
             : folders.map { mention.resolved(in: $0, home: NSHomeDirectory()) }
         var isFolder: ObjCBool = false
-        guard let found = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isFolder) }) else {
-            return .failure(Problem("\(mention.path) isn't there\(folders.first.map { " (looked in \(URL(fileURLWithPath: $0).lastPathComponent))" } ?? "")."))
+        var found = candidates.first { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isFolder) }
+        // Not where it says it is: an agent writes a path from the folder it was
+        // working in then, which is often one below the session's ("output/x.pdf"
+        // from a paper's folder), or above it ("../../main.tex"). Looked for under
+        // the session's folders, nearest the top.
+        if found == nil, !mention.isAbsolute, !mention.path.hasPrefix("~"),
+           let under = look(for: mention.path, under: folders) {
+            found = FileMention(path: under, line: mention.line, column: mention.column)
+            _ = FileManager.default.fileExists(atPath: under, isDirectory: &isFolder)
+        }
+        guard let found else {
+            return .failure(Problem("\(mention.path) isn't there\(folders.first.map { " (looked in \(URL(fileURLWithPath: $0).lastPathComponent) and below)" } ?? "")."))
         }
         if isFolder.boolValue {
             return .success(.reveal(URL(fileURLWithPath: found.path)))
@@ -45,6 +55,63 @@ enum FileOpener {
         init(_ message: String) {
             self.message = message
         }
+    }
+
+    /// Folders not worth looking through: what a build, an install or a
+    /// language's tools fill, where a copy of a file isn't the one meant. One
+    /// the answer's own path names is looked through all the same.
+    static let skipped: Set<String> = [
+        "node_modules", "bower_components", "vendor", "Pods", "Carthage", "DerivedData",
+        "build", "Build", "dist", "target", "venv", "__pycache__",
+        ".build", ".git", ".svn", ".hg", ".next", ".nuxt", ".gradle", ".tox", ".venv", ".cache",
+    ]
+
+    /// Where a file an answer names really is: the one whose path ends with
+    /// what the answer wrote, nearest the top of the session's folders. Leading
+    /// "../" and "./" are dropped first, as a path above the folder is written
+    /// from a folder below it. Nil if it's nowhere there (or the tree is too
+    /// big to look through: it stops rather than walk forever).
+    /// Blocking: it walks folders.
+    static func look(for path: String, under folders: [String], limit: Int = 20_000) -> String? {
+        let parts = path.split(separator: "/").drop { $0 == ".." || $0 == "." }
+        guard !parts.isEmpty else { return nil }
+        let wanted = "/" + parts.joined(separator: "/")
+        let leaf = String(parts.last ?? "")
+        let named = Set(parts.map(String.init))
+        var best: (depth: Int, path: String)?
+        var seen = 0
+        for folder in folders {
+            let root = URL(fileURLWithPath: folder)
+            // The folder as the disk has it ("/private/var/…" for "/var/…", as
+            // the walk gives it), to give a path back under the folder as it was given.
+            let real = ProcessTable.canonical(folder)
+            guard let walk = FileManager.default.enumerator(
+                at: root, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            else { continue }
+            while let url = walk.nextObject() as? URL {
+                seen += 1
+                if seen > limit {
+                    break
+                }
+                // Nothing below a folder left out, and nothing deeper than a
+                // match found already: the one nearest the top wins.
+                // (Asked of a file, skipDescendants does nothing.)
+                let name = url.lastPathComponent
+                if skipped.contains(name) && !named.contains(name) || walk.level >= best?.depth ?? Int.max {
+                    walk.skipDescendants()
+                    continue
+                }
+                if name == leaf, url.path.hasSuffix(wanted) {
+                    let path = url.path
+                    best = (walk.level, path.hasPrefix(real) ? folder + path.dropFirst(real.count) : path)
+                }
+            }
+            if best != nil {
+                break
+            }
+        }
+        return best?.path
     }
 
     private static func local(_ file: FileMention, place: SessionPlace?, apps: RunningApps) -> Way {

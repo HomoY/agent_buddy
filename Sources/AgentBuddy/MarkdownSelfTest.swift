@@ -322,8 +322,25 @@ enum MarkdownSelfTest {
             check(elsewhere == .success(.tool(tool, ["-g", folder.path + "/Sources/a.swift"], bundleID: "com.microsoft.VSCode")),
                   "a relative path from another of the session's folders, when it's there")
             check(FileOpener.way(FileMention(path: "Sources/gone.swift"), folders: [folder.path], host: nil, place: vscode)
-                  == .failure(FileOpener.Problem("Sources/gone.swift isn't there (looked in \(folder.lastPathComponent)).")),
+                  == .failure(FileOpener.Problem("Sources/gone.swift isn't there (looked in \(folder.lastPathComponent) and below).")),
                   "a file that isn't there: said, nothing opened")
+            // An agent writes a path from the folder it worked in, below the
+            // session's ("paper/out/x.pdf" as "out/x.pdf") or above it: found all the same.
+            let paper = folder.appendingPathComponent("paper/out")
+            try? FileManager.default.createDirectory(at: paper, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: paper.appendingPathComponent("x.pdf").path, contents: Data("%PDF".utf8))
+            FileManager.default.createFile(atPath: folder.appendingPathComponent("paper/notes.md").path, contents: Data("# Notes\n".utf8))
+            // A copy of it deeper down, where a build left one: the one nearest the top is meant.
+            try? FileManager.default.createDirectory(at: paper.appendingPathComponent("tmp/again/out"), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: paper.appendingPathComponent("tmp/again/out/x.pdf").path, contents: Data("%PDF".utf8))
+            let below = FileOpener.way(FileMention(path: "out/x.pdf"), folders: [folder.path], host: nil, place: vscode)
+            check(below == .success(.tool(tool, ["-g", paper.path + "/x.pdf"], bundleID: "com.microsoft.VSCode")),
+                  "a path from a folder below the session's: found there, the one nearest the top: \(below)")
+            let above = FileOpener.way(FileMention(path: "../../notes.md", line: 2), folders: [folder.path], host: nil, place: vscode)
+            check(above == .success(.tool(tool, ["-g", folder.path + "/paper/notes.md:2"], bundleID: "com.microsoft.VSCode")),
+                  "a path written from deeper down, with ../: found, at its line: \(above)")
+            check(FileOpener.look(for: "out/x.pdf", under: [folder.path], limit: 2) == nil,
+                  "a tree too big to look through: it gives up rather than walk it all")
             check(FileOpener.way(FileMention(path: "Sources/"), folders: [folder.path], host: nil, place: vscode)
                   == .success(.reveal(URL(fileURLWithPath: folder.path + "/Sources"))), "a folder: shown in Finder")
             let server = SessionPlace(appName: "VS Code", appURL: code, bundleID: "com.microsoft.VSCode",
