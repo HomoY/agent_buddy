@@ -615,6 +615,8 @@ enum HistorySelfTest {
                 editor.selectAll(nil)
                 check(open.window.firstResponder === editor && editor.selectedRange() == NSRange(location: 0, length: 18),
                       "and the message box, having it, selects all of its text: \(editor.selectedRange())")
+                check(Attachments.typing(in: open.window),
+                      "the box has the keyboard, so \u{2318}V there sends a picture rather than typing it")
                 // Made narrower while you type: the words wrap inside the box, not past its edge.
                 editor.string = ""
                 editor.insertText(String(repeating: "wrap these words ", count: 12), replacementRange: editor.selectedRange())
@@ -723,6 +725,50 @@ enum HistorySelfTest {
             }
             voice.standIn = nil
             open.details.draft = ""
+
+            // A picture pasted or dragged into the box. (Its own clipboard, so
+            // the one you're using is left alone.)
+            print("A picture pasted or dropped into the box")
+            let board = NSPasteboard(name: NSPasteboard.Name("io.github.homoy.agentbuddy.selftest"))
+            let picture = NSImage(size: NSSize(width: 4, height: 4))
+            picture.lockFocus()
+            NSColor.red.drawSwatch(in: NSRect(x: 0, y: 0, width: 4, height: 4))
+            picture.unlockFocus()
+            board.clearContents()
+            board.writeObjects([picture])
+            open.details.composing.files = []
+            check(Attachments.canPaste(from: board), "a picture on the clipboard is something to send")
+            check(Attachments.paste(into: open.details.composing, from: board)
+                  && open.details.composing.files.count == 1
+                  && open.details.composing.files.first?.pathExtension == "png",
+                  "\u{2318}V puts it with the prompt, kept as a PNG")
+            let pasted = open.details.composing.files.first
+            board.clearContents()
+            board.setString("just words", forType: .string)
+            check(!Attachments.canPaste(from: board), "words on the clipboard are left to the box, to be typed as usual")
+            // Dropped as a picture, not as a file: kept as a PNG too.
+            open.details.composing.files = []
+            check(Attachments.drop([NSItemProvider(object: picture)], into: open.details.composing),
+                  "a picture dragged onto the box (from a web page, say) is taken")
+            let until = Date().addingTimeInterval(3)
+            while Date() < until, open.details.composing.files.isEmpty {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            check(open.details.composing.files.first?.pathExtension == "png", "and kept as a PNG to send with the prompt")
+            for file in open.details.composing.files + [pasted].compactMap({ $0 }) {
+                try? FileManager.default.removeItem(at: file)
+            }
+            open.details.composing.files = []
+            board.clearContents()
+            func key(_ flags: NSEvent.ModifierFlags) -> NSEvent? {
+                NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                 windowNumber: open.window.windowNumber, context: nil,
+                                 characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)
+            }
+            if let plain = key(.command), let shifted = key([.command, .shift]) {
+                check(Attachments.isPaste(plain) && !Attachments.isPaste(shifted),
+                      "\u{2318}V is the one watched for; \u{21E7}\u{2318}V pastes and matches style, as it did")
+            }
         }
 
         // A prompt the agent is still answering when its window closes: the

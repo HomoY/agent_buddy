@@ -1400,6 +1400,8 @@ final class SessionDetailsController {
     /// answered: the window that opens again for that session takes its prompt
     /// up where it was, rather than opening as if nothing had been sent.
     private var stillSending: [String: PromptSender.Started] = [:]
+    /// ⌘V in a message box, watched for while any agent window is open.
+    private var pasteWatch: Any?
     /// Each window's Tabs menu, in its title bar.
     private var tabMenus: [String: WindowTabsMenu] = [:]
     /// Each window's coming into sight, watched.
@@ -1722,6 +1724,12 @@ final class SessionDetailsController {
         // ⌘F and ⌘G search the agent window in front.
         SearchCommands.shared.searchOf = { [weak self] window in
             self?.windows.values.first { $0.window === window }?.details.search
+        }
+        // ⌘V with a picture or files on the clipboard: they go with the prompt.
+        if pasteWatch == nil {
+            pasteWatch = Attachments.watchPaste { [weak self] window in
+                self?.windows.values.first { $0.window === window }?.details.composing
+            }
         }
         // What you select elsewhere shows by its message box while it's open.
         SelectionWatcher.shared.retain()

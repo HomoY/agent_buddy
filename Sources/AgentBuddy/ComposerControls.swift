@@ -48,7 +48,7 @@ struct ComposerControls: View {
             Button("Add Files or Photos\u{2026}") { Attachments.choose(into: composing) }
             Button("Grab a Picture of the Screen") { Attachments.grab(into: composing) }
             Button("Paste Image or File") { Attachments.paste(into: composing) }
-                .disabled(!Attachments.canPaste)
+                .disabled(!Attachments.canPaste())
         } label: {
             Image(systemName: "plus")
         }
@@ -307,30 +307,41 @@ enum Attachments {
         }
     }
 
-    static var canPaste: Bool {
-        let pasteboard = NSPasteboard.general
-        return pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    /// Whether the clipboard holds files or a picture, which ⌘V in the box
+    /// sends with the prompt rather than typing.
+    static func canPaste(from pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
             || pasteboard.canReadObject(forClasses: [NSImage.self], options: nil)
     }
 
-    /// The clipboard's files, or its picture (a screenshot copied, say), kept as a PNG.
-    static func paste(into composing: MessageDraft) {
-        let pasteboard = NSPasteboard.general
+    /// The clipboard's files, or its picture (a screenshot copied, say), kept
+    /// as a PNG. True if anything was taken from it.
+    @discardableResult
+    static func paste(into composing: MessageDraft, from pasteboard: NSPasteboard = .general) -> Bool {
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            return add(urls, to: composing)
+            add(urls, to: composing)
+            return true
         }
         guard let image = pasteboard.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage,
-              let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        else { return }
+              let file = keep(image, called: "Pasted image")
+        else { return false }
+        add([file], to: composing)
+        return true
+    }
+
+    /// A picture that came as a picture and not as a file (pasted, or dragged
+    /// from a web page or Photos), kept as a PNG to send with the prompt.
+    static func keep(_ image: NSImage, called name: String) -> URL? {
+        guard let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        else { return nil }
         let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Agent Buddy/Pasted", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let file = folder.appendingPathComponent("Pasted image \(stamp.string(from: Date())).png")
-        if (try? png.write(to: file)) != nil {
-            add([file], to: composing)
-        }
+        let file = folder.appendingPathComponent("\(name) \(stamp.string(from: Date())).png")
+        return (try? png.write(to: file)) != nil ? file : nil
     }
 
     /// A picture of part of the screen, as ⌃⇧⌘4 takes one, but straight into
@@ -390,16 +401,56 @@ enum Attachments {
         }
     }
 
-    /// Files dropped on the box.
+    /// What's dropped on the box: files, and pictures dropped as pictures
+    /// (dragged out of a web page, Preview or Photos), which are kept as PNGs.
     static func drop(_ providers: [NSItemProvider], into composing: MessageDraft) -> Bool {
-        let files = providers.filter { $0.canLoadObject(ofClass: NSURL.self) }
-        for provider in files {
-            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
-                guard let url = (object as? NSURL) as URL? else { return }
-                Task { @MainActor in add([url], to: composing) }
+        var taken = false
+        for provider in providers {
+            if provider.canLoadObject(ofClass: NSURL.self) {
+                taken = true
+                _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                    guard let url = (object as? NSURL) as URL? else { return }
+                    Task { @MainActor in add([url], to: composing) }
+                }
+            } else if provider.canLoadObject(ofClass: NSImage.self) {
+                taken = true
+                _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
+                    guard let image = object as? NSImage else { return }
+                    Task { @MainActor in
+                        if let file = keep(image, called: "Dropped image") {
+                            add([file], to: composing)
+                        }
+                    }
+                }
             }
         }
-        return !files.isEmpty
+        return taken
+    }
+
+    /// ⌘V while you're writing a message, with files or a picture on the
+    /// clipboard: they go with the prompt instead of being typed into the box.
+    /// Any other clipboard (words, as usual) is left to the box itself.
+    static func watchPaste(isBox: @escaping (NSWindow) -> MessageDraft?) -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard isPaste(event), let window = event.window, typing(in: window),
+                  let composing = isBox(window), canPaste()
+            else { return event }
+            paste(into: composing)
+            return nil
+        }
+    }
+
+    /// ⌘V, and not ⇧⌘V or ⌥⌘V.
+    static func isPaste(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+            && event.charactersIgnoringModifiers?.lowercased() == "v"
+    }
+
+    /// Whether the message box has the keyboard in this window: it's the box
+    /// that wraps (the search bar's words run on in a line).
+    static func typing(in window: NSWindow) -> Bool {
+        guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
+        return (editor.delegate as? NSTextField)?.cell?.wraps == true
     }
 }
 

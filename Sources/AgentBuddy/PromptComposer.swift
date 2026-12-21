@@ -48,6 +48,8 @@ struct PromptComposer: View {
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
     /// The language the microphone listens in ("" is the Mac's own).
     @AppStorage(VoiceInput.languageKey) private var voiceLanguage = ""
+    /// A picture or file is being dragged over the box: its edge says so.
+    @State private var dropping = false
 
     init(details: SessionDetails) {
         self.details = details
@@ -158,13 +160,6 @@ struct PromptComposer: View {
                 ComposerControls(details: details, composing: composing)
                     .layoutPriority(1)
                 Spacer(minLength: 4)
-                Button {
-                    Attachments.grab(into: composing)
-                } label: {
-                    Image(systemName: "camera.viewfinder")
-                }
-                .buttonStyle(IconButton(size: 24))
-                .help("Take a picture of part of the screen, to send with the prompt (\u{2303}\u{21E7}\u{2318}4 and Paste works too)")
                 VoiceButton(composing: composing)
                     .contextMenu {
                         Picker("Speak In", selection: $voiceLanguage) {
@@ -207,9 +202,11 @@ struct PromptComposer: View {
         .background(RoundedRectangle(cornerRadius: Theme.large, style: .continuous).fill(Theme.card))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.large, style: .continuous)
-                .strokeBorder(focused ? Theme.accent.opacity(0.55) : Theme.border, lineWidth: focused ? 1.5 : 1))
+                .strokeBorder(dropping ? Theme.accent : focused ? Theme.accent.opacity(0.55) : Theme.border,
+                              lineWidth: dropping || focused ? 1.5 : 1))
         .floatingShadow()
-        .onDrop(of: [.fileURL], isTargeted: nil) { Attachments.drop($0, into: composing) }
+        // Files, and pictures dragged as pictures (out of a web page, Preview, Photos).
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { Attachments.drop($0, into: composing) }
     }
 
     /// macOS's own dictation, into the box: what you say is typed there. (The
