@@ -161,7 +161,12 @@ final class SessionDetails: ObservableObject {
         set { composing.text = newValue }
     }
     @Published private(set) var starting = false
-    @Published private(set) var sending: PromptSender.Started?
+    @Published private(set) var sending: PromptSender.Started? {
+        didSet { onSending?(key, sending) }
+    }
+    /// A prompt sent from here began or ended: the window may close before the
+    /// agent answers, and one that opens again takes the prompt up where it was.
+    var onSending: ((String, PromptSender.Started?) -> Void)?
     /// A prompt sent into the session kept open here ("Move here"): since when, until its turn ends.
     @Published private(set) var keptSince: Date?
     /// The kept session's phase, followed.
@@ -427,8 +432,10 @@ final class SessionDetails: ObservableObject {
         let modified = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
         var read = SessionHistoryReader.read(agent: agent, path: file, reading: reading)
         // A Codex thread another program has open: Codex refuses a second writer.
+        // Agent Buddy's own prompt holds it too while the agent answers; that's
+        // this session at work, which the window says in its own words.
         if agent == .codex, case .success(var history) = read {
-            history.openElsewhere = CodexWriter.holder(thread: history.sessionID)
+            history.openElsewhere = CodexWriter.holder(thread: history.sessionID, includingOurs: false)
             read = .success(history)
         }
         return (read, modified)
@@ -904,6 +911,17 @@ final class SessionDetails: ObservableObject {
         SessionKeeper.shared.isKept(key) ? nil : history?.openElsewhere
     }
 
+    /// "Free It": the program holding this Codex thread is asked to let go of
+    /// it (after asking you), so the box can send again. Closing the chat there
+    /// isn't enough: that program's Codex keeps the thread until it ends.
+    func freeThread() {
+        guard let request = sendRequest("\u{2026}") else { return }
+        SessionKeeper.shared.free(key, request: request) { [weak self] freed in
+            guard freed else { return }
+            self?.load()
+        }
+    }
+
     /// "Move here": the session opened in the background, for the box to send into.
     func moveHere() {
         guard !busyForMove, let request = sendRequest("\u{2026}") else { return }
@@ -1217,6 +1235,28 @@ final class SessionDetails: ObservableObject {
         Task.detached(priority: .userInitiated) { PromptSender.stop(started) }
     }
 
+    /// A prompt sent from this session's window before it closed, still being
+    /// answered: the window that opens again takes it up as its own, so it
+    /// shows as under way and Stop stops it.
+    func resume(_ started: PromptSender.Started) {
+        guard sending == nil, keptSince == nil else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let status = PromptSender.status(started)
+            await self?.resumed(started, running: status == .running)
+        }
+    }
+
+    private func resumed(_ started: PromptSender.Started, running: Bool) {
+        guard sending == nil, keptSince == nil else { return }
+        guard running else {
+            // Answered while the window was closed: there's nothing to take up.
+            onSending?(key, nil)
+            return
+        }
+        sending = started
+        Diagnostics.log("\(key): the prompt sent before its window closed is still being answered")
+    }
+
     private func checkSending() {
         guard let started = sending else { return }
         Task.detached(priority: .utility) { [weak self] in
@@ -1351,6 +1391,10 @@ final class SessionDetailsController {
             window.styleMask.remove(.fullSizeContentView)
         }
     }
+    /// Prompts sent from an agent window that has closed since, still being
+    /// answered: the window that opens again for that session takes its prompt
+    /// up where it was, rather than opening as if nothing had been sent.
+    private var stillSending: [String: PromptSender.Started] = [:]
     /// Each window's Tabs menu, in its title bar.
     private var tabMenus: [String: WindowTabsMenu] = [:]
     /// Each window's coming into sight, watched.
@@ -1517,6 +1561,11 @@ final class SessionDetailsController {
         }
         guard let details = SessionDetails(key: key, info: info, fresh: fresh) else { return }
         details.focus = focus
+        details.onSending = { [weak self] key, started in self?.stillSending[key] = started }
+        // A prompt sent before this session's last window closed, still under way.
+        if let started = stillSending[key] {
+            details.resume(started)
+        }
         weak var made: NSWindow?
         details.onLearned = { [weak self, weak details] key, history in
             // A tab says which session it is.
@@ -1688,6 +1737,7 @@ final class SessionDetailsController {
         windows[new] = open
         tabMenus[new] = tabMenus.removeValue(forKey: old)
         sightWatch[new] = sightWatch.removeValue(forKey: old)
+        stillSending[new] = stillSending.removeValue(forKey: old)
         SessionKeeper.shared.windowOpened(new)
     }
 

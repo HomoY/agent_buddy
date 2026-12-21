@@ -214,6 +214,13 @@ func checkCodexWriter() {
     defer { holder.terminate() }
     _ = pipe.fileHandleForReading.availableData
     check(CodexWriter.holder(thread: thread, home: home) == "Codex in a terminal", "held: who has it, in words")
+    // A prompt Agent Buddy sent holds the thread until it's answered (this
+    // stand-in stands in for one): the window says the session is at work, not
+    // that another program has the chat.
+    check(CodexWriter.startedHere(holder.processIdentifier), "a Codex Agent Buddy started is known by what started it")
+    check(!CodexWriter.startedHere(1), "launchd isn't one of Agent Buddy's")
+    check(CodexWriter.holder(thread: thread, home: home, includingOurs: false) == nil,
+          "a thread held by Agent Buddy's own Codex is held by nobody else")
     let transport = ["/usr/bin/env", "HOME=\(home.path)", "python3", "-"]
     if case .success(let history) = RemoteHistory.fetch(host: "test", agent: .codex, path: log.path, sessionID: thread, transport: transport) {
         // On a Mac there's no /proc to say who: "another program".

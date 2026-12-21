@@ -339,7 +339,7 @@ struct OccupiedNotice: View {
                         .uiFont(13.5, weight: .semibold)
                     if !room.short {
                         Text(stopWaiting == nil
-                             ? "Codex lets one program at a time write to a chat, so it can't be sent from here. Jump there to type it, or free it there and Send works here again."
+                             ? "Codex lets one program at a time write to a chat, so it can't be sent from here. \(SessionKeeper.howToFree(holder))"
                              : "Codex lets one program at a time write to a chat. It opens here by itself once \(holder) lets go of it; or jump there to type it.")
                             .uiFont(11)
                             .foregroundStyle(Theme.text.opacity(0.75))
@@ -350,6 +350,15 @@ struct OccupiedNotice: View {
             .foregroundStyle(red)
             HStack(spacing: 8) {
                 jump
+                // Agent Buddy can end that program's Codex, which lets go of the
+                // thread; it can't tell a program it can't name to let go.
+                if holder != "another program" {
+                    Button("Free It") {
+                        details.freeThread()
+                    }
+                    .buttonStyle(QuietButton(small: true))
+                    .help("Ends \(holder)'s Codex, which lets go of this chat (it asks first). \(holder) opens its chats again when you next use it.")
+                }
                 if let stopWaiting {
                     Button("Stop Waiting", action: stopWaiting)
                         .buttonStyle(QuietButton(small: true))

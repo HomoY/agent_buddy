@@ -119,6 +119,21 @@ final class SessionKeeper: ObservableObject {
     /// there), then moves the session here. With nobody holding it: Move here.
     func takeOver(_ key: String, request: PromptSender.Request) {
         guard request.agent == .codex else { return moveHere(key, request: request) }
+        free(key, request: request, keeping: true) { [weak self] freed in
+            guard freed else { return }
+            self?.moveHere(key, request: request)
+        }
+    }
+
+    /// Frees the thread, after asking: stops the Codex of the program holding it
+    /// (that program lets go of every thread it holds; they open again there),
+    /// so the chat can be written to from here. `then` says whether it's free.
+    /// - Parameter keeping: whether the session is to be kept open here after.
+    func free(
+        _ key: String, request: PromptSender.Request, keeping: Bool = false,
+        then: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) {
+        guard request.agent == .codex else { return then(true) }
         Task { [weak self] in
             let holder = await Task.detached(operation: { () -> CodexHolder? in
                 if let host = request.host {
@@ -127,15 +142,23 @@ final class SessionKeeper: ObservableObject {
                 return CodexWriter.holderProcess(thread: request.sessionID)
             }).value
             guard let self else { return }
+            // Nobody has it, or nobody that can be asked to let go.
             guard let holder, holder.pid > 0, holder.name != "another program" else {
-                return self.moveHere(key, request: request)
+                return then(holder == nil || holder?.name == "another program")
+            }
+            // Agent Buddy's own prompt has it while the agent answers it: there's
+            // nothing to stop, and what waits for the thread waits for that.
+            if request.host == nil, CodexWriter.startedHere(holder.pid) {
+                return then(true)
             }
             let others = holder.threads.filter { $0 != request.sessionID }.map { "codex|\(request.host ?? "")|\($0)" }
             let busy = others.filter(self.isWorking).map { self.titleOf($0) ?? "a chat" }
-            guard Self.confirmTakeOver(holder, host: request.host, others: others.count, busy: busy) else { return }
-            self.moving.removeValue(forKey: key)?.task.cancel()
-            self.phases[key] = .opening
-            Diagnostics.log("keep: stopping \(holder.name)'s Codex (pid \(holder.pid)) to take \(key)")
+            guard Self.confirmFree(holder, host: request.host, others: others.count, busy: busy, keeping: keeping) else { return }
+            if keeping {
+                self.moving.removeValue(forKey: key)?.task.cancel()
+                self.phases[key] = .opening
+            }
+            Diagnostics.log("keep: stopping \(holder.name)'s Codex (pid \(holder.pid)) to free \(key)")
             let stopped = await Task.detached(operation: { () -> Bool in
                 if let host = request.host {
                     return RemoteHistory.stopCodex(host: host, thread: request.sessionID, pid: holder.pid)
@@ -144,26 +167,43 @@ final class SessionKeeper: ObservableObject {
             }).value
             guard stopped else {
                 Diagnostics.log("keep: \(holder.name)'s Codex didn't let go of \(key)")
-                self.phases[key] = .failed("\(holder.name)'s Codex didn't let go. \(Self.howToFree(holder.name))")
-                return
+                if keeping {
+                    self.phases[key] = .failed("\(holder.name)'s Codex didn't let go. \(Self.howToFree(holder.name))")
+                } else {
+                    Self.sayItHolds(holder.name)
+                }
+                return then(false)
             }
-            self.moveHere(key, request: request)
+            Diagnostics.log("keep: \(holder.name) let go of \(key)")
+            then(true)
         }
     }
 
-    private static func confirmTakeOver(_ holder: CodexHolder, host: String?, others: Int, busy: [String]) -> Bool {
+    /// It wouldn't let go: said as it happens, with what frees it by hand.
+    private static func sayItHolds(_ holder: String) {
+        let alert = NSAlert()
+        alert.messageText = "\(holder)'s Codex didn't let go of this chat."
+        alert.informativeText = howToFree(holder)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private static func confirmFree(_ holder: CodexHolder, host: String?, others: Int, busy: [String], keeping: Bool) -> Bool {
         let place = host.map { " on \($0)" } ?? ""
         let alert = NSAlert()
-        alert.messageText = "Take this thread from \(holder.name)?"
+        alert.messageText = keeping ? "Take this thread from \(holder.name)?" : "Free this chat from \(holder.name)?"
+        let after = keeping ? "keeps the thread open here" : "leaves the chat free to be written to from here"
         var text: String
         switch holder.name {
         case "Codex in a terminal":
-            text = "Agent Buddy ends the Codex session in that terminal\(place), which lets go of the thread, and keeps the thread open here."
+            text = "Agent Buddy ends the Codex session in that terminal\(place), which lets go of the thread, and \(after)."
         case "the Codex app":
-            text = "Agent Buddy stops the Codex app's Codex\(place), which lets go of the thread, and keeps the thread open here. The app starts it again when you use it."
+            text = "Agent Buddy stops the Codex app's Codex\(place), which lets go of the thread, and \(after). The app starts it again when you use it."
         default:
-            text = "Agent Buddy stops \(holder.name)'s Codex\(place), which lets go of the thread, and keeps the thread open here. "
-                + "\(holder.name) starts its Codex again when you next use it there, but can't write to this thread while it's here."
+            text = "Agent Buddy stops \(holder.name)'s Codex\(place), which lets go of the thread, and \(after). "
+                + "\(holder.name) starts its Codex again when you next use it there\(keeping ? ", but can't write to this thread while it's here" : "")."
         }
         if others > 0 {
             text += " It has \(others) other chat\(others == 1 ? "" : "s") open too: \(others == 1 ? "it's" : "they're") kept, and \(others == 1 ? "opens" : "open") again there."
@@ -173,7 +213,7 @@ final class SessionKeeper: ObservableObject {
         }
         alert.informativeText = text
         alert.alertStyle = busy.isEmpty ? .informational : .warning
-        alert.addButton(withTitle: "Take It")
+        alert.addButton(withTitle: keeping ? "Take It" : "Free It")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn

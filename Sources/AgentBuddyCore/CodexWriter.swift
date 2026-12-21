@@ -7,13 +7,22 @@ import Foundation
 public enum CodexWriter {
     /// Who has the thread open for writing on this Mac ("VS Code", "the Codex
     /// app"); nil if nobody does.
-    public static func holder(thread: String, home: URL = Environment.home) -> String? {
+    /// - Parameter includingOurs: a prompt Agent Buddy sent holds the thread
+    ///   until it's answered. That's the session at work, not another program
+    ///   with the chat open: `false` leaves Agent Buddy's own Codex out.
+    public static func holder(thread: String, home: URL = Environment.home, includingOurs: Bool = true) -> String? {
         let lock = home.appendingPathComponent(".codex/thread-writer-locks/\(thread).lock").path
         guard isHeld(lock) else { return nil }
         // Who: a process with the lock file open.
         let listed = ProcessRunner.run(URL(fileURLWithPath: "/usr/sbin/lsof"), ["-t", "--", lock], timeout: 5)
-        let pids = String(decoding: listed?.output ?? Data(), as: UTF8.self).split(whereSeparator: \.isNewline)
-        for pid in pids {
+        let pids = String(decoding: listed?.output ?? Data(), as: UTF8.self)
+            .split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+        let others = includingOurs ? pids : pids.filter { !startedHere($0) }
+        // Only Agent Buddy's own prompt has it: no other program does.
+        if others.isEmpty, !pids.isEmpty {
+            return nil
+        }
+        for pid in others {
             let shown = ProcessRunner.run(URL(fileURLWithPath: "/bin/ps"), ["-o", "args=", "-p", String(pid)], timeout: 5)
             let command = String(decoding: shown?.output ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !command.isEmpty {
@@ -21,6 +30,19 @@ public enum CodexWriter {
             }
         }
         return "another program"
+    }
+
+    /// Whether Agent Buddy started this process: the `codex` of a prompt it
+    /// sent, which holds the thread while the agent answers.
+    public static func startedHere(_ pid: Int32) -> Bool {
+        let us = getpid()
+        let table = ProcessTable.recent()
+        if table.lineage(of: pid).contains(us) {
+            return true
+        }
+        // Started just now, after the look at the processes these few seconds share.
+        guard table.entries[pid] == nil else { return false }
+        return ProcessTable.snapshot().lineage(of: pid).contains(us)
     }
 
     /// The program holding the thread on this Mac: its name, process, and the threads it holds.

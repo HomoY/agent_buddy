@@ -32,6 +32,8 @@ enum HistorySelfTest {
         check(opened == ["claude|gpu|abc-123"], "a job reminder opens its agent window's history")
         check(jumped == ["codex||th-9"], "its Jump action jumps")
         check(details == 2, "the test reminder and limit reminders open the usual details")
+        check(notifier.clickedAt.timeIntervalSinceNow > -2,
+              "a reminder clicked is noted: Agent Buddy's own window stays out of the way of the window it opens")
 
         print("The history window")
         let agent: Agent = path.contains("/.codex/") ? .codex : path.hasSuffix("events.jsonl") ? .copilot
@@ -683,6 +685,44 @@ enum HistorySelfTest {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         check(!open.details.isInSight(), "a window put away is out of sight: it doesn't read its log until it shows")
         controller.offscreen = true
+
+        // A prompt the agent is still answering when its window closes: the
+        // window that opens again for that session takes it up, rather than
+        // opening as if nothing had been sent.
+        if sendable {
+            print("A prompt still being answered when its window closed")
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent("ab-sending-\(UUID().uuidString).log")
+            // No exit line, and a process that's running: a prompt under way.
+            try? "{\"type\":\"system\"}\n".write(to: output, atomically: true, encoding: .utf8)
+            let started = PromptSender.Started(agent: agent, host: nil, pid: getpid(), log: output.path, at: Date())
+            func settle(_ seconds: TimeInterval, _ done: () -> Bool) {
+                let until = Date().addingTimeInterval(seconds)
+                while Date() < until, !done() {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                }
+            }
+            open.details.resume(started)
+            settle(3) { open.details.inFlight != nil }
+            check(open.details.sending == started, "a prompt sent from the window is under way there")
+            open.window.close()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            controller.show(key: key, info: WindowInfo(title: nil, project: nil, path: path, finished: []))
+            settle(3) { controller.open(key)?.details.inFlight != nil }
+            check(controller.open(key)?.details.sending == started,
+                  "opened again while the agent answers: the prompt is still under way there")
+            controller.open(key)?.window.close()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            // Answered since: a window opening later shows it done, not under way.
+            try? "{\"type\":\"result\",\"is_error\":false}\n{\"hs_exit\":0}\n"
+                .write(to: output, atomically: true, encoding: .utf8)
+            controller.show(key: key, info: WindowInfo(title: nil, project: nil, path: path, finished: []))
+            settle(3) { controller.open(key)?.details.loadedAt != nil }
+            check(controller.open(key)?.details.inFlight == nil,
+                  "answered while no window was open: the next window opens with nothing under way")
+            controller.open(key)?.window.close()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            try? FileManager.default.removeItem(at: output)
+        }
         open.window.close()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         check(controller.open(key) == nil, "closing the window lets it go")
