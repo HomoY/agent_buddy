@@ -100,10 +100,50 @@
     return '<a class="file" href="' + escapeHtml(target) + '" data-file="' + escapeHtml(target) + '" title="Open ' + escapeHtml(target) + '">' + inner + "</a>";
   }
 
+  // Codex writes marks of its own in an answer, which are no use as they're
+  // written: a file it made or read, in place of the file's name
+  // (`:codex-file-citation{path="/Users/me/app/main.tex" purpose="source"}`),
+  // and the comment an answer replies to (`:codex-annotation{index="1" id="…"}`).
+  // The file shows as its name, and opens like any other file an answer names.
+  const codexMark = {
+    name: "codexMark",
+    level: "inline",
+    start(src) {
+      const index = src.search(/:codex-(?:file-citation|annotation)\{/);
+      return index < 0 ? undefined : index;
+    },
+    tokenizer(src) {
+      const match = /^:codex-(file-citation|annotation)\{([^}]*)\}/.exec(src);
+      if (!match) return;
+      const said = (name) => {
+        const found = new RegExp("\\b" + name + '\\s*=\\s*"([^"]*)"').exec(match[2])
+          || new RegExp("\\b" + name + "\\s*=\\s*'([^']*)'").exec(match[2]);
+        return found ? found[1].trim() : "";
+      };
+      if (match[1] === "annotation") {
+        return { type: "codexMark", raw: match[0], kind: "annotation", text: said("index") };
+      }
+      const path = said("path");
+      if (!path) return;
+      return { type: "codexMark", raw: match[0], kind: "file", text: path, purpose: said("purpose") };
+    },
+    renderer(token) {
+      if (token.kind === "annotation") {
+        const which = token.text ? "Comment " + escapeHtml(token.text) : "A comment";
+        return '<span class="annotated" title="Its answer to a comment of yours">' + which + "</span>";
+      }
+      const name = token.text.split("/").filter(Boolean).pop() || token.text;
+      const made = token.purpose === "output";
+      const about = (made ? "It wrote " : "It read ") + token.text;
+      const chip = '<span class="cited' + (made ? " made" : "") + '">' + escapeHtml(name) + "</span>";
+      return fileLinks ? fileLink(token.text, chip) : '<span title="' + escapeHtml(about) + '">' + chip + "</span>";
+    },
+  };
+
   marked.use({
     gfm: true,
     breaks: false,
-    extensions: [mathBlock, mathInline],
+    extensions: [mathBlock, mathInline, codexMark],
     renderer: {
       link(token) {
         const target = fileLinks && !token.autolink ? fileTarget(token.href) : null;

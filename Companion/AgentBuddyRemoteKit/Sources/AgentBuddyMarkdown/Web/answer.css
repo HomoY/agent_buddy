@@ -33,6 +33,27 @@ a:hover { text-decoration: underline; }
 /* A path in code that opens the file: the code's look, and the link's colour. */
 a.file > code { color: inherit; }
 a.file:hover > code { text-decoration: underline; }
+/* A file Codex cites, in place of its name: the file's name as a quiet chip. */
+.cited {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.88em;
+  background: rgba(119, 119, 119, 0.12);
+  border-radius: 6px;
+  padding: 0.08em 0.36em;
+  white-space: nowrap;
+}
+/* One it wrote, rather than one it read. */
+.cited.made { background: rgba(31, 93, 242, 0.12); }
+@media (prefers-color-scheme: dark) { .cited.made { background: rgba(79, 123, 255, 0.2); } }
+a.file > .cited { color: inherit; }
+a.file:hover > .cited { text-decoration: underline; }
+/* The comment of yours an answer replies to: a quiet tag above it. */
+.annotated {
+  font-size: 0.82em;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
 strong { font-weight: 600; }
 code {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;

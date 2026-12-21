@@ -283,6 +283,33 @@ enum MarkdownSelfTest {
             check(part?.answer?.contains("see `Sources/AgentBuddyCore/RoundTrip.swift:56` and") == true
                   && part?.answer?.contains("[SessionDetails.swift:42](Sources/AgentBuddy/SessionDetails.swift#L42)") == true,
                   "a part copied: the path in code as code, the links as written: \(part?.answer?.prefix(90) ?? "nothing")")
+            // Codex writes a citation of its own where a file's name would go.
+            let cited = """
+            :codex-annotation{index="1" id="b5a8fc44-465c-4bde-8cf7-9a12661f7d04"}
+
+            The paper is rebuilt.
+
+            ### Manuscript
+
+            :codex-file-citation{path="/Users/me/paper/output/main.pdf" purpose="output"}
+
+            - **LaTeX, lines 686\u{2013}699** \u{2014} :codex-file-citation{path="/Users/me/paper/main.tex" purpose="source"}
+
+            Not a citation: :codex-file-citation{purpose="output"}
+            """
+            let citations = await MarkdownProbe.render(cited, counting: ["a[data-file]", ".cited", ".cited.made", ".annotated"], files: true,
+                                                       then: "document.querySelectorAll('a[data-file]').forEach((a) => a.click())",
+                                                       asking: "document.querySelector('.cited').textContent + '|' + document.querySelector('.annotated').textContent")
+            check(citations?.counts["a[data-file]"] == 2 && citations?.counts[".cited"] == 2 && citations?.counts[".cited.made"] == 1,
+                  "each file Codex cites is a link, and the one it wrote is marked: \(citations?.counts ?? [:])")
+            check(citations?.counts[".annotated"] == 1 && citations?.answer?.hasSuffix("|Comment 1") == true,
+                  "the comment an answer replies to is a quiet tag, not its mark as written: \(citations?.answer ?? "nothing")")
+            check(citations?.answer?.hasPrefix("main.pdf|") == true, "shown by its name, not its whole path: \(citations?.answer ?? "nothing")")
+            check(citations?.opened == ["/Users/me/paper/output/main.pdf", "/Users/me/paper/main.tex"],
+                  "a click opens the file it cites: \(citations?.opened ?? [])")
+            let citedPlain = await MarkdownProbe.render(cited, counting: ["a[data-file]", ".cited"])
+            check(citedPlain?.counts["a[data-file]"] == 0 && citedPlain?.counts[".cited"] == 2,
+                  "where files can't open, the name still shows in place of the citation")
             let changedFiles = await MarkdownProbe.render(stepsJSON: json, counting: [".step .call a.file", ".change .call a.file"], files: true,
                                                           then: "document.querySelectorAll('.step .call a.file').forEach((a) => a.click())")
             check(changedFiles?.counts[".step .call a.file"] == 2 && changedFiles?.counts[".change .call a.file"] == 2
