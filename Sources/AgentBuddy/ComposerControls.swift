@@ -46,6 +46,7 @@ struct ComposerControls: View {
     private var addMenu: some View {
         Menu {
             Button("Add Files or Photos\u{2026}") { Attachments.choose(into: composing) }
+            Button("Grab a Picture of the Screen") { Attachments.grab(into: composing) }
             Button("Paste Image or File") { Attachments.paste(into: composing) }
                 .disabled(!Attachments.canPaste)
         } label: {
@@ -329,6 +330,63 @@ enum Attachments {
         let file = folder.appendingPathComponent("Pasted image \(stamp.string(from: Date())).png")
         if (try? png.write(to: file)) != nil {
             add([file], to: composing)
+        }
+    }
+
+    /// A picture of part of the screen, as ⌃⇧⌘4 takes one, but straight into
+    /// the box: Agent Buddy steps out of the way, you drag over what you want
+    /// (or press Space for a window, Esc to think better of it), and the
+    /// picture goes with your prompt.
+    static func grab(into composing: MessageDraft) {
+        guard composing.files.count < most else { return }
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Agent Buddy/Shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let file = folder.appendingPathComponent("Screenshot \(stamp.string(from: Date())).png")
+        // Whether macOS lets Agent Buddy take pictures of the screen: asked for
+        // only if nothing comes of it, so a Mac that allows it isn't bothered.
+        let allowed = CGPreflightScreenCaptureAccess()
+        // Agent Buddy's windows go away while you choose, so they're not in the
+        // way of what's behind them. (Hidden, not closed: tabs stay as they are.)
+        let front = NSApp.keyWindow
+        NSApp.hide(nil)
+        Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            // -i: you choose the part; -o: no window shadow; -x: no shutter sound.
+            let taken = await Task.detached(priority: .userInitiated) {
+                ProcessRunner.run(URL(fileURLWithPath: "/usr/sbin/screencapture"), ["-i", "-o", "-x", file.path], timeout: 300)
+            }.value
+            NSApp.activate(ignoringOtherApps: true)
+            front?.makeKeyAndOrderFront(nil)
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                // Nothing taken: thought better of it, or macOS wouldn't let it.
+                if !allowed {
+                    Diagnostics.log("grab: nothing taken; Agent Buddy may not be allowed to record the screen")
+                    CGRequestScreenCaptureAccess()
+                    sayItNeedsPermission()
+                } else if let taken, taken.status != 0, taken.status != 1 {
+                    Diagnostics.log("grab: screencapture said \(taken.status): \(taken.text.prefix(200))")
+                }
+                return
+            }
+            Diagnostics.log("grab: \(file.lastPathComponent) goes with the next prompt")
+            add([file], to: composing)
+        }
+    }
+
+    /// macOS asked, and said no (or hasn't been restarted since it said yes).
+    private static func sayItNeedsPermission() {
+        let alert = NSAlert()
+        alert.messageText = "Agent Buddy needs to be allowed to record the screen."
+        alert.informativeText = "To take a picture of part of your screen, switch Agent Buddy on under System Settings \u{203A} Privacy & Security \u{203A} Screen & System Audio Recording, then open Agent Buddy again.\n\nUntil then, take one with \u{2303}\u{21E7}\u{2318}4 and press Paste Image or File."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Not Now")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            VoiceInput.settings("ScreenCapture")
         }
     }
 

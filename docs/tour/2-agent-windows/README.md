@@ -52,7 +52,8 @@ Several agent windows can be one window with tabs: choose **Merge All Agent Wind
 - **+** adds files or photos. You can also paste a screenshot or drop files on the box.
 - The bar sets the **mode** (Auto, Accept edits or Plan), the **model**, the **effort** and **fast mode**, as the agent has them. Each starts as the session has it.
 - Type **@** and part of a name to add one of the session's files or folders, as in Zed. Type **/** for the agent's commands, your own commands and skills.
-- The **microphone** dictates into the box, as pressing fn twice does.
+- The **microphone** speaks the prompt into the box: press it, say it, and the words appear as you speak (macOS listens on this Mac itself wherever it can). Right-click it for another language, or for macOS's own dictation.
+- The **camera** takes a picture of part of the screen into the box, as ⌃⇧⌘4 does: Agent Buddy steps out of the way while you choose what to take.
 - Your prompt shows at once; then its steps and answer as they come, and the usual reminder when it's done. **Stop** ends it.
 - While it works, keep typing: what you send waits its turn above the box (**Queued**, × takes it back) and goes as soon as the answer is done. Into Codex opened here, it joins the answer under way instead. **Send Now** on one waiting stops what's under way from here, as **Stop** does, and sends it at once, ahead of the others (into Codex opened here, it joins the answer instead). **Stop** brings what's queued back to the box.
 

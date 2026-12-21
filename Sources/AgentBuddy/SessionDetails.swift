@@ -368,6 +368,8 @@ final class SessionDetails: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        // Its window closed while it listened: nothing left to write into.
+        VoiceInput.shared.stop(if: composing)
     }
 
     /// Reads the history again: the local log at once (on from where it was
@@ -993,6 +995,9 @@ final class SessionDetails: ObservableObject {
     /// as an editor's selection does, and `attached` says what it was.
     /// `onSent` runs once the agent has started on it.
     func send(context: String? = nil, attached: String? = nil, onSent: (() -> Void)? = nil) {
+        // Said and sent in one breath: the microphone stops, and its last words
+        // are in the box already.
+        VoiceInput.shared.stop(if: composing)
         let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // Codex runs its custom prompts only in its terminal: one typed with / is filled in here.
         let asked = agent == .codex ? AgentCommands.expand(typed, with: composing.commands ?? []) ?? typed : typed

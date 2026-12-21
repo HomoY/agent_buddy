@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import AgentBuddyCore
 import SwiftUI
 import WebKit
@@ -685,6 +686,44 @@ enum HistorySelfTest {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         check(!open.details.isInSight(), "a window put away is out of sight: it doesn't read its log until it shows")
         controller.offscreen = true
+
+        // Speaking into the box: the microphone itself (no listening in a
+        // self-test, which has no microphone), and the words it writes.
+        if sendable {
+            print("Speaking the prompt into the box")
+            let voice = VoiceInput.shared
+            var told: [String] = []
+            voice.standIn = { told.append($0) }
+            open.details.draft = "Before"
+            voice.toggle(into: open.details.composing)
+            check(voice.isSpeaking(into: open.details.composing) && told == ["started"],
+                  "the microphone: this box is listening, and only this one")
+            voice.toggle(into: open.details.composing)
+            check(!voice.isSpeaking(into: open.details.composing) && told == ["started", "stopped"],
+                  "pressed again: it stops, and what was said stays in the box")
+            voice.toggle(into: open.details.composing)
+            voice.stop(if: open.details.composing)
+            check(!voice.isSpeaking(into: open.details.composing), "its window closed while listening: it stops")
+            check(VoiceInput.joined("", "Fix the login page") == "Fix the login page"
+                  && VoiceInput.joined("Note:", "fix the login page") == "Note: fix the login page"
+                  && VoiceInput.joined("Note: ", "fix the login page") == "Note: fix the login page",
+                  "what you say follows what was typed, with one space between")
+            let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)
+            if let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64) {
+                buffer.frameLength = 64
+                for index in 0..<64 {
+                    buffer.floatChannelData?[0][index] = 0
+                }
+                let quiet = VoiceInput.loudness(buffer)
+                for index in 0..<64 {
+                    buffer.floatChannelData?[0][index] = index.isMultiple(of: 2) ? 1 : -1
+                }
+                check(quiet == 0 && VoiceInput.loudness(buffer) == 1,
+                      "the ring follows your voice: nothing when it's quiet, full when it's loud")
+            }
+            voice.standIn = nil
+            open.details.draft = ""
+        }
 
         // A prompt the agent is still answering when its window closes: the
         // window that opens again for that session takes it up, rather than

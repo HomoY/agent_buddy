@@ -41,9 +41,13 @@ struct PromptComposer: View {
     @ObservedObject private var selections = SelectionWatcher.shared
     /// The session kept open here, if it is: whether it takes a prompt now.
     @ObservedObject private var keeper = SessionKeeper.shared
+    /// Speaking into the box, when it's this one listening.
+    @ObservedObject private var voice = VoiceInput.shared
     @FocusState private var focused: Bool
     @AppStorage(TextStyle.sizeKey) private var textSize = TextStyle.standardSize
     @AppStorage(TextStyle.fontKey) private var font: MarkdownFont = .system
+    /// The language the microphone listens in ("" is the Mac's own).
+    @AppStorage(VoiceInput.languageKey) private var voiceLanguage = ""
 
     init(details: SessionDetails) {
         self.details = details
@@ -154,11 +158,24 @@ struct PromptComposer: View {
                 ComposerControls(details: details, composing: composing)
                     .layoutPriority(1)
                 Spacer(minLength: 4)
-                Button(action: dictate) {
-                    Image(systemName: "mic")
+                Button {
+                    Attachments.grab(into: composing)
+                } label: {
+                    Image(systemName: "camera.viewfinder")
                 }
                 .buttonStyle(IconButton(size: 24))
-                .help("Dictate into the box (as pressing fn twice does)")
+                .help("Take a picture of part of the screen, to send with the prompt (\u{2303}\u{21E7}\u{2318}4 and Paste works too)")
+                VoiceButton(composing: composing)
+                    .contextMenu {
+                        Picker("Speak In", selection: $voiceLanguage) {
+                            Text("As the Mac Is Set").tag("")
+                            Divider()
+                            ForEach(VoiceInput.languages) { language in
+                                Text(language.name).tag(language.id)
+                            }
+                        }
+                        Button("Use macOS Dictation (fn fn)", action: dictate)
+                    }
                 if details.inFlight != nil {
                     Button("Stop") { details.stopSending() }
                         .buttonStyle(QuietButton(small: true))
@@ -195,7 +212,8 @@ struct PromptComposer: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { Attachments.drop($0, into: composing) }
     }
 
-    /// macOS's own dictation, into the box: what you say is typed there.
+    /// macOS's own dictation, into the box: what you say is typed there. (The
+    /// microphone speaks into the box itself; this is the Edit menu's, and fn fn.)
     private func dictate() {
         focused = true
         DispatchQueue.main.async {
@@ -266,6 +284,21 @@ struct PromptComposer: View {
     /// What it takes to see what you select in other apps: shown whatever the session's doing.
     @ViewBuilder
     private var selectionLinks: some View {
+        // The microphone couldn't listen: what macOS wants, where to give it.
+        if let said = voice.problem {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                warning(said)
+                if said.contains("Speech Recognition") {
+                    Button("Open Settings\u{2026}") { VoiceInput.settings("SpeechRecognition") }
+                        .buttonStyle(.link)
+                        .uiFont(10.5)
+                } else if said.contains("microphone") {
+                    Button("Open Settings\u{2026}") { VoiceInput.settings("Microphone") }
+                        .buttonStyle(.link)
+                        .uiFont(10.5)
+                }
+            }
+        }
         if selections.isEnabled, selections.selection == nil, let editor = selections.closedEditor {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(editor) keeps what you select to itself.")
