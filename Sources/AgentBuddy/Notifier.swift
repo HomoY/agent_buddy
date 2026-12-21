@@ -29,8 +29,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         toasts.onClick = { [weak self] id in self?.opened(id, jump: false) }
     }
 
+    /// When a reminder was last clicked. Clicking one also opens Agent Buddy
+    /// itself, which must leave what the reminder opens in front.
+    private(set) var clickedAt = Date.distantPast
+
     /// Opens what a reminder is about: an agent window's history, else the details.
     func opened(_ id: String, jump: Bool) {
+        clickedAt = Date()
         if id.hasPrefix("window-"), id != "window-test" {
             let key = String(id.dropFirst("window-".count))
             (jump ? onJumpWindow : onOpenWindow)?(key)

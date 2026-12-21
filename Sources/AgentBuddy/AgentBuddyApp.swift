@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let newSessions = NewSessionController()
     let projects = ProjectsController()
     private var hub: HubController?
+    private var notifier: Notifier?
     private var layoutWatch: AnyCancellable?
     private var displayWatch: [AnyCancellable] = []
     private var workingWatch: AnyCancellable?
@@ -209,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Diagnostics.log("Agent Buddy \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "?") started, pid \(getpid())")
         let settings = AppSettings()
         let notifier = Notifier()
+        self.notifier = notifier
         notifier.playSound = { [weak settings] in settings?.playSound ?? true }
         notifier.style = { [weak settings] in settings?.reminderStyle ?? .notification }
         let model = AppModel(settings: settings, notifier: notifier)
@@ -355,9 +357,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
     }
 
-    /// Its Dock icon clicked (while Agent Buddy's window is open): that window.
+    /// Opened again while it runs (Spotlight, the Finder, `open`): Agent Buddy's
+    /// window. A reminder clicked opens Agent Buddy too, and that one opens its
+    /// own agent window: Agent Buddy's window mustn't jump in front of it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        hub?.show()
+        // The click reaches the notifier a moment before or after this: looked
+        // at once both have come.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            if let clicked = self.notifier?.clickedAt, Date().timeIntervalSince(clicked) < 2 {
+                Diagnostics.log("opened again by a reminder: what the reminder opens stays in front")
+                return
+            }
+            Diagnostics.log("opened again while it runs: Agent Buddy's window")
+            self.hub?.show()
+        }
         return false
     }
 
