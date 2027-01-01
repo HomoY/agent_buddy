@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
@@ -32,13 +32,13 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Agent Buddy selects the Terminal or iTerm2 tab where an agent session runs when you press Jump.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Agent Buddy listens when you press the microphone in an agent window, to write what you say into the message box.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Agent Buddy has macOS turn what you say into the words of your prompt, on this Mac itself wherever macOS can.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Haomu Yuan. Licensed under the Apache License, Version 2.0.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Agent Buddy listens when you press the microphone in an agent window, to write what you say into the message box.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Agent Buddy has macOS turn what you say into the words of your prompt, on this Mac itself wherever macOS can.</string>
 </dict>
 </plist>
