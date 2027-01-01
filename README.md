@@ -285,6 +285,12 @@ An image you built yourself is signed with whatever certificate you have — an 
 
 To update by hand, quit Agent Buddy from its menu, then drag the new one over the old (from 1.1 on, it updates itself: see below).
 
+**Permissions after a change of certificate.** macOS ties the permissions you give an app to the signature it carries, so a version signed with a different certificate than the one you allowed starts out with none of them. This happens once, on the way from 1.0.0 to 1.1: 1.0.0 wasn't signed with a Developer ID, and every version from 1.1 is.
+
+- **Accessibility** is the one to do by hand, because it doesn't ask. Agent Buddy uses it to read what you've selected in other apps, and to tell editor windows apart for **Pin to Its Window**. Go to **System Settings › Privacy & Security › Accessibility**: if Agent Buddy is listed, select it, remove it with **−**, and add it back with **+**. A tick left over from the old version stays showing but no longer counts.
+- **Automation** and the **microphone** look after themselves: macOS asks again the next time you press Jump or the microphone, and you allow it as you did the first time.
+- **Notifications**, your settings, your pinned windows and your history are untouched.
+
 The first time it starts, macOS asks whether Agent Buddy may send notifications. Choose **Allow**. If you missed it, turn it on in **System Settings › Notifications › Agent Buddy**.
 
 To start Agent Buddy when you log in, tick **Launch at login** in its Settings.
@@ -317,7 +323,7 @@ Build releases on the Mac that holds your **Developer ID Application** certifica
 
 `scripts/build-app.sh` then signs the app with that certificate, under the hardened runtime Apple asks for, with the two entitlements in `Support/AgentBuddy.entitlements` (Apple Events, for Jump; the microphone, for speaking a prompt). `scripts/make-dmg.sh` sends the app and the image to Apple in turn, and staples Apple's answer into both, so they open even on a Mac that's offline. Without the certificate it all still builds — just unsigned by a Developer ID, and so not notarized.
 
-Switching from an Apple Development certificate to a Developer ID one changes the signature macOS knows Agent Buddy by, so the first build signed the new way asks again for Accessibility, Automation and the microphone.
+Switching from an Apple Development certificate to a Developer ID one changes the signature macOS knows Agent Buddy by, so the permissions it was given no longer hold — see **Permissions after a change of certificate** above, which is what the people updating will meet too.
 
 **It used to be called HeadShow.** On its first launch, Agent Buddy takes over what HeadShow kept: its settings, finished jobs, agent windows, token count caches and log. Installing quits and removes `HeadShow.app`, so reminders don't come twice. macOS treats Agent Buddy as a new app, so it asks again about notifications. If HeadShow was set to launch at login, tick **Launch at login** again in Agent Buddy.
 
