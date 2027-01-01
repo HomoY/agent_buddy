@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- What the hardened runtime would otherwise shut out. Apple notarizes
+	     nothing without that runtime, and under it these two are asked for by
+	     name; everything else Agent Buddy does needs no entitlement (the
+	     Accessibility and Screen Recording permissions are macOS's own, given
+	     in System Settings, and the agents it starts are its child processes). -->
+
+	<!-- Jump tells Terminal, iTerm2, VS Code or Zed to come forward, with an
+	     Apple Event (Sources/AgentBuddy/Jumper.swift). macOS still asks you the
+	     first time, as NSAppleEventsUsageDescription says why. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+
+	<!-- The microphone in an agent window, which writes what you say into the
+	     message box (Sources/AgentBuddy/VoiceInput.swift). -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

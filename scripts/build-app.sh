@@ -40,14 +40,41 @@ for bundle in "$BIN_DIR"/*.bundle; do
 done
 # Agent Buddy's VS Code extension, for Settings to install.
 "$ROOT/scripts/make-vscode-extension.sh" "$APP/Contents/Resources/agent-buddy-selection.vsix" >/dev/null
-# Signed with your Apple Development certificate when there is one (Xcode makes
-# it with a free Apple ID): macOS then knows each new build as the same app, and
-# keeps what you allowed it (Accessibility, Automation). Else ad hoc, which macOS
-# takes for a new app after each build. Set AGENTBUDDY_SIGN_IDENTITY to choose.
-IDENTITY="${AGENTBUDDY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}')}"
-if [ -n "$IDENTITY" ] && codesign --force --deep --sign "$IDENTITY" "$APP" 2>/dev/null; then
-  echo "Signed with your Apple Development certificate"
+# Signed with a certificate of yours when there is one: macOS then knows each new
+# build as the same app, and keeps what you allowed it (Accessibility, Automation).
+# The one it looks for first, then the other:
+#   Developer ID Application  a paid Apple Developer account's, and the only kind
+#                             Apple notarizes (scripts/make-dmg.sh), so it's what
+#                             releases are signed with: any Mac opens them.
+#   Apple Development         a free Apple ID's, which Xcode makes: this Mac only.
+# Else ad hoc, which macOS takes for a new app after each build. Set
+# AGENTBUDDY_SIGN_IDENTITY to a certificate's full name to choose it yourself.
+#
+# Signed with either certificate, the app runs under the hardened runtime, as
+# notarizing asks: Support/AgentBuddy.entitlements lets back in the two things
+# Agent Buddy needs of it. Ad hoc it doesn't, there being nothing to notarize.
+ENTITLEMENTS="$ROOT/Support/AgentBuddy.entitlements"
+if [ -n "${AGENTBUDDY_SIGN_IDENTITY:-}" ]; then
+  IDENTITY="$AGENTBUDDY_SIGN_IDENTITY"
+  KIND="the certificate you chose"
 else
+  CERTIFICATES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  IDENTITY="$(printf '%s\n' "$CERTIFICATES" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+  KIND="your Developer ID certificate"
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(printf '%s\n' "$CERTIFICATES" | awk -F'"' '/Apple Development/ {print $2; exit}')"
+    KIND="your Apple Development certificate"
+  fi
+fi
+SIGN=(--force --options runtime --entitlements "$ENTITLEMENTS")
+# Apple's notary service takes no signature without a timestamp of its own from Apple.
+case "$IDENTITY" in "Developer ID Application"*) SIGN+=(--timestamp) ;; esac
+if [ -n "$IDENTITY" ] && WENTWRONG="$(codesign "${SIGN[@]}" --sign "$IDENTITY" "$APP" 2>&1)"; then
+  echo "Signed with $KIND"
+else
+  if [ -n "$IDENTITY" ]; then
+    echo "warning: couldn't sign with $KIND, so ad hoc instead: ${WENTWRONG:-}" >&2
+  fi
   codesign --force --deep --sign - "$APP"
 fi
 echo "Built $APP"

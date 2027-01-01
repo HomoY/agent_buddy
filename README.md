@@ -276,9 +276,14 @@ scripts/build-app.sh              # builds build/Agent Buddy.app
 scripts/build-app.sh --install    # also copies it to /Applications (or ~/Applications) and starts it
 scripts/build-app.sh --universal  # for Apple silicon and Intel Macs both
 scripts/make-dmg.sh               # build/AgentBuddy-<version>.dmg, a disk image to install from
+scripts/make-dmg.sh --skip-notarize   # the same, without asking Apple to notarize it
 ```
 
-**From the disk image.** Open `AgentBuddy-<version>.dmg` and drag **Agent Buddy** onto **Applications**. It runs on Apple silicon and Intel Macs with macOS 13 or later. The app is signed with your Apple Development certificate when you have one (so macOS keeps the permissions you give it across updates), else ad hoc; either way not with a Developer ID that Apple has notarized, so a Mac that downloaded the image blocks the first open. On macOS 15 or later, open Agent Buddy once, click **Done**, then go to **System Settings › Privacy & Security** and click **Open Anyway** (right-click › Open no longer gets past this). On macOS 13 or 14, right-click Agent Buddy in Applications, choose **Open**, then **Open** again. On the Mac that built it, it opens as is. To update by hand, quit Agent Buddy from its menu, then drag the new one over the old (from 1.1 on, it updates itself: see below).
+**From the disk image.** Open `AgentBuddy-<version>.dmg` and drag **Agent Buddy** onto **Applications**. It runs on Apple silicon and Intel Macs with macOS 13 or later. The images released here are signed with a Developer ID certificate and notarized by Apple, so they open at the first double-click on any Mac.
+
+An image you built yourself is signed with whatever certificate you have — an Apple Development one, or ad hoc — and Apple notarizes neither, so a Mac that *downloaded* it blocks the first open. On macOS 15 or later, open Agent Buddy once, click **Done**, then go to **System Settings › Privacy & Security** and click **Open Anyway** (right-click › Open no longer gets past this). On macOS 13 or 14, right-click Agent Buddy in Applications, choose **Open**, then **Open** again. On the Mac that built it, it opens as is.
+
+To update by hand, quit Agent Buddy from its menu, then drag the new one over the old (from 1.1 on, it updates itself: see below).
 
 The first time it starts, macOS asks whether Agent Buddy may send notifications. Choose **Allow**. If you missed it, turn it on in **System Settings › Notifications › Agent Buddy**.
 
@@ -297,7 +302,22 @@ scripts/release.sh 1.1.0             # sets the version (and the build number) i
 scripts/release.sh 1.1.0 --publish   # then publishes both as GitHub release v1.1.0 (gh), with build/notes-1.1.0.md as its notes if you wrote one
 ```
 
-Build releases on the Mac with your Apple Development certificate (as `scripts/build-app.sh` signs): copies check that a new version is signed by the same team before installing it. The repository they look in is `AgentBuddyUpdateRepo` in `Support/Info.plist`.
+Build releases on the Mac that holds your **Developer ID Application** certificate, which `scripts/build-app.sh` signs with when it finds one: copies check that a new version is signed by the same team before installing it. The repository they look in is `AgentBuddyUpdateRepo` in `Support/Info.plist`.
+
+**Signing and notarizing.** Two things are set up once, and only a paid Apple Developer account has them:
+
+1. **The certificate.** In Xcode › Settings › Accounts, add the Apple ID of the developer account, select it, click **Manage Certificates**, then **+** › **Developer ID Application**. `security find-identity -v -p codesigning` then lists it, with your Team ID in brackets.
+2. **The credentials for Apple's notary service**, saved in your keychain under the name the scripts look for:
+
+   ```bash
+   xcrun notarytool store-credentials "Agent Buddy" \
+     --apple-id <that Apple ID> --team-id <that Team ID> \
+     --password <an app-specific password, made at appleid.apple.com>
+   ```
+
+`scripts/build-app.sh` then signs the app with that certificate, under the hardened runtime Apple asks for, with the two entitlements in `Support/AgentBuddy.entitlements` (Apple Events, for Jump; the microphone, for speaking a prompt). `scripts/make-dmg.sh` sends the app and the image to Apple in turn, and staples Apple's answer into both, so they open even on a Mac that's offline. Without the certificate it all still builds — just unsigned by a Developer ID, and so not notarized.
+
+Switching from an Apple Development certificate to a Developer ID one changes the signature macOS knows Agent Buddy by, so the first build signed the new way asks again for Accessibility, Automation and the microphone.
 
 **It used to be called HeadShow.** On its first launch, Agent Buddy takes over what HeadShow kept: its settings, finished jobs, agent windows, token count caches and log. Installing quits and removes `HeadShow.app`, so reminders don't come twice. macOS treats Agent Buddy as a new app, so it asks again about notifications. If HeadShow was set to launch at login, tick **Launch at login** again in Agent Buddy.
 

@@ -11,11 +11,13 @@
 # install only those. It releases the version the plain one did: run it with
 # that version, and --publish adds its files to that release.
 #
-# Copies check a new version before installing it: it must be signed by the
-# same developer team as they are. So build releases on the Mac with your Apple
-# Development certificate (scripts/build-app.sh signs with it), as every release
-# has been: a copy signed otherwise isn't installed, and its users are sent to
-# the release's page instead.
+# Copies check a new version before installing it: it must be signed by the same
+# developer team as they are. So build releases on the Mac that holds your
+# Developer ID certificate — scripts/build-app.sh signs with it, and
+# scripts/make-dmg.sh then has Apple notarize what it signed, which is what lets
+# anyone else's Mac open Agent Buddy without a detour through System Settings.
+# A copy signed by another team isn't installed by the copies already out there,
+# and their users are sent to the release's page instead.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -57,6 +59,9 @@ DMG="AgentBuddy-${EDITION:+$EDITION-}$VERSION.dmg"
 TEAM="$(codesign -dv "$ROOT/build/Agent Buddy.app" 2>&1 | awk -F= '/^TeamIdentifier/ {print $2}')"
 if [ -z "$TEAM" ] || [ "$TEAM" = "not set" ]; then
   echo "warning: the app isn't signed by a developer team: copies already installed won't install it by themselves" >&2
+fi
+if ! xcrun stapler validate "$ROOT/build/$DMG" >/dev/null 2>&1; then
+  echo "warning: Apple hasn't notarized this image, so a Mac that downloads it blocks the first open" >&2
 fi
 echo "Made build/$DMG and build/$DMG.sha256 (signed by team ${TEAM:-none})"
 
