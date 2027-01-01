@@ -46,7 +46,10 @@ DMG="$ROOT/build/AgentBuddy-${EDITION:+$EDITION-}$VERSION.dmg"
 
 # The certificate the app was just signed with, so the image is signed with that
 # one too — and so nothing is sent to Apple that Apple would only turn down.
-IDENTITY="$(codesign -dvv "$APP" 2>&1 | awk -F= '/^Authority=Developer ID Application/ {print $2; exit}')"
+# (Read whole before it's looked through: codesign writes its lines one by one,
+# and is killed by the pipe closing early if something stops reading midway.)
+SIGNATURE="$(codesign -dvv "$APP" 2>&1 || true)"
+IDENTITY="$(printf '%s\n' "$SIGNATURE" | awk -F= '/^Authority=Developer ID Application/ {print $2; exit}')"
 PROFILE="${AGENTBUDDY_NOTARY_PROFILE:-Agent Buddy}"
 if [ -z "$IDENTITY" ] && [ "$NOTARIZE" = 1 ]; then
   echo "warning: the app has no Developer ID signature, so Apple can't notarize it; a Mac that" >&2
@@ -61,7 +64,7 @@ notarize() {
   echo "Notarizing $(basename "$staple") — Apple usually answers within a few minutes…"
   said="$(xcrun notarytool submit "$sent" --keychain-profile "$PROFILE" --wait 2>&1)" || true
   printf '%s\n' "$said" | sed 's/^/  /'
-  if ! printf '%s\n' "$said" | grep -q "status: Accepted"; then
+  case "$said" in *"status: Accepted"*) : ;; *)
     echo "Apple didn't accept $(basename "$staple"): it wasn't stapled." >&2
     case "$said" in
       *"Keychain password item"*|*"profile"*"not"*|*"credentials"*)
@@ -72,8 +75,8 @@ notarize() {
       echo "What Apple found:" >&2
       xcrun notarytool log "$id" --keychain-profile "$PROFILE" 2>&1 | sed 's/^/  /' >&2 || true
     fi
-    exit 1
-  fi
+    exit 1 ;;
+  esac
   xcrun stapler staple "$staple"
 }
 
